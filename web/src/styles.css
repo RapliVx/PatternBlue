@@ -588,8 +588,14 @@ html[data-theme='dark'] {
   border-color: var(--mtrl-sys-color-primary);
 }
 
-/* Entry Card: solid borderless tonal blocks with connected top/bottom seams */
+/* Entry Card: solid borderless tonal blocks connected horizontally & vertically */
 .entry-card {
+  --card-outer: 18px;
+  --card-seam: 6px;
+  --card-tl: var(--card-outer);
+  --card-tr: var(--card-outer);
+  --card-bl: var(--card-outer);
+  --card-br: var(--card-outer);
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -600,6 +606,27 @@ html[data-theme='dark'] {
   transition: transform 180ms var(--ease-md3);
 }
 
+.entry-card.selected {
+  --card-outer: 22px;
+}
+
+.entry-card.pos-start {
+  --card-tr: var(--card-seam);
+  --card-br: var(--card-seam);
+}
+
+.entry-card.pos-end {
+  --card-tl: var(--card-seam);
+  --card-bl: var(--card-seam);
+}
+
+.entry-card.pos-mid {
+  --card-tl: var(--card-seam);
+  --card-tr: var(--card-seam);
+  --card-bl: var(--card-seam);
+  --card-br: var(--card-seam);
+}
+
 .entry-select-btn {
   position: relative;
   overflow: hidden;
@@ -607,7 +634,7 @@ html[data-theme='dark'] {
   -webkit-user-select: none;
   appearance: none;
   border: 0;
-  border-radius: 18px 18px 6px 6px;
+  border-radius: var(--card-tl) var(--card-tr) var(--card-seam) var(--card-seam);
   background-color: var(--gallery-tile-bg, var(--mtrl-sys-color-surface-container-highest));
   color: inherit;
   font: inherit;
@@ -635,8 +662,11 @@ html[data-theme='dark'] {
   transform: scale(0.978);
 }
 
+.entry-select-btn:only-child {
+  border-radius: var(--card-tl) var(--card-tr) var(--card-br) var(--card-bl);
+}
+
 .entry-card.selected .entry-select-btn {
-  border-radius: 22px 22px 6px 6px;
   background-color: var(--mtrl-sys-color-primary-container);
   color: var(--mtrl-sys-color-on-primary-container);
 }
@@ -746,7 +776,7 @@ html[data-theme='dark'] {
   -webkit-user-select: none;
   width: 100%;
   min-height: 44px;
-  border-radius: 6px 6px 18px 18px;
+  border-radius: var(--card-seam) var(--card-seam) var(--card-br) var(--card-bl);
   border: 0;
   background-color: var(--gallery-action-bg, var(--mtrl-sys-color-surface-container-high));
   color: var(--mtrl-sys-color-on-surface);
@@ -765,7 +795,6 @@ html[data-theme='dark'] {
 }
 
 .entry-card.selected .mini-action-btn {
-  border-radius: 6px 6px 22px 22px;
   background-color: var(--mtrl-sys-color-secondary-container);
   color: var(--mtrl-sys-color-on-secondary-container);
 }
@@ -1254,7 +1283,8 @@ html[data-theme='dark'] {
 .entry-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
-  gap: 8px;
+  column-gap: 4px;
+  row-gap: 10px;
 }
 
 /* Connected MD3E Tonal Shape Cards */
@@ -1499,7 +1529,8 @@ html[data-theme='dark'] {
 
   .entry-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px;
+    column-gap: 4px;
+    row-gap: 10px;
   }
 
   .mobile-nav-wrap {

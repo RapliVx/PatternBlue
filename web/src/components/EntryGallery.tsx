@@ -1,4 +1,4 @@
-import { memo, type CSSProperties } from 'react'
+import { memo, useEffect, useRef, useState, type CSSProperties } from 'react'
 import { Button, Chip, Chips } from 'material/react'
 import type { LogoEntryMeta, ScreenSpec } from '../lib/mtkLogo'
 import { rippleRef } from '../lib/useRipple'
@@ -64,6 +64,28 @@ export const EntryGallery = memo(function EntryGallery({
   const bootActive = bootTargets.length > 0 && isSameSelection(selected, bootTargets)
   const finalActive = trailingPreset.length > 0 && isSameSelection(selected, trailingPreset)
   const activePresetValue = bootActive ? 'boot' : finalActive ? 'final' : ''
+
+  const gridRef = useRef<HTMLDivElement | null>(null)
+  const [gridCols, setGridCols] = useState(2)
+
+  useEffect(() => {
+    const grid = gridRef.current
+    if (!grid) return
+
+    const syncCols = () => {
+      const tracks = getComputedStyle(grid).gridTemplateColumns.trim()
+      if (!tracks || tracks === 'none') return
+      const count = tracks.split(/\s+/).length
+      if (count > 0) {
+        setGridCols((prev) => (prev === count ? prev : count))
+      }
+    }
+
+    syncCols()
+    const observer = new ResizeObserver(syncCols)
+    observer.observe(grid)
+    return () => observer.disconnect()
+  }, [hiddenOnMobile, visibleEntries.length])
 
   const aspectStyle = {
     '--screen-aspect': `${screen.width} / ${screen.height}`,
@@ -171,15 +193,26 @@ export const EntryGallery = memo(function EntryGallery({
           </div>
         </div>
       ) : (
-        <div className="entry-grid" style={aspectStyle}>
-          {visibleEntries.map((entry) => {
+        <div ref={gridRef} className="entry-grid" style={aspectStyle}>
+          {visibleEntries.map((entry, idx) => {
             const isSelected = selected.includes(entry.index)
             const thumbUrl = thumbnails[entry.index]
             const hexOffset = `0x${entry.offset.toString(16).padStart(6, '0')}`
             const idxStr = String(entry.index).padStart(2, '0')
+            const colPos = gridCols > 1 ? idx % gridCols : 0
+            const isRowStart = colPos === 0
+            const isRowEnd = gridCols <= 1 || colPos === gridCols - 1 || idx === visibleEntries.length - 1
+            const posClass =
+              isRowStart && isRowEnd
+                ? 'pos-solo'
+                : isRowStart
+                  ? 'pos-start'
+                  : isRowEnd
+                    ? 'pos-end'
+                    : 'pos-mid'
 
             return (
-              <article key={entry.index} className={`entry-card ${isSelected ? 'selected' : ''}`}>
+              <article key={entry.index} className={`entry-card ${posClass} ${isSelected ? 'selected' : ''}`}>
                 <button
                   ref={rippleRef}
                   type="button"
