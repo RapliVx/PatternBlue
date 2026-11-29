@@ -1,0 +1,7 @@
+*.img
+*.bin
+__pycache__/
+*.py[cod]
+mtk-logo/web/node_modules/
+mtk-logo/web/dist/
+.DS_Store

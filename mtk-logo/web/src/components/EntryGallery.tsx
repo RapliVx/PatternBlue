@@ -1,0 +1,255 @@
+import { memo, type CSSProperties } from 'react'
+import { Button, Chip, Chips } from 'material/react'
+import type { LogoEntryMeta, ScreenSpec } from '../lib/mtkLogo'
+import { CheckIcon, DownloadIcon } from './Icons'
+
+export type FilterTab = 'fullscreen' | 'key' | 'all'
+
+interface EntryGalleryProps {
+  fileName: string
+  entries: LogoEntryMeta[]
+  screen: ScreenSpec
+  bootTargets: number[]
+  keyIndices: number[]
+  lastFullscreenIndex: number | null
+  thumbnails: Record<number, string>
+  selected: number[]
+  filterTab: FilterTab
+  hiddenOnMobile: boolean
+  onFilterChange: (tab: FilterTab) => void
+  onSelectPreset: (preset: 'boot' | 'final' | 'clear') => void
+  onToggleEntry: (index: number) => void
+  onDownloadSinglePng: (index: number) => void
+}
+
+function isSameSelection(a: number[], b: number[]): boolean {
+  if (a.length !== b.length) return false
+  const sortedA = [...a].sort((x, y) => x - y)
+  const sortedB = [...b].sort((x, y) => x - y)
+  return sortedA.every((val, idx) => val === sortedB[idx])
+}
+
+export const EntryGallery = memo(function EntryGallery({
+  fileName,
+  entries,
+  screen,
+  bootTargets,
+  keyIndices,
+  lastFullscreenIndex,
+  thumbnails,
+  selected,
+  filterTab,
+  hiddenOnMobile,
+  onFilterChange,
+  onSelectPreset,
+  onToggleEntry,
+  onDownloadSinglePng,
+}: EntryGalleryProps) {
+  const fullscreenCount = entries.filter((e) => e.isFullscreen).length
+  const keySet = new Set(keyIndices)
+  const keyEntries = entries.filter((e) => keySet.has(e.index))
+
+  const visibleEntries = entries.filter((entry) => {
+    if (filterTab === 'fullscreen') return entry.isFullscreen
+    if (filterTab === 'key') return keySet.has(entry.index)
+    return true
+  })
+
+  const trailingPreset =
+    lastFullscreenIndex !== null && !bootTargets.includes(lastFullscreenIndex)
+      ? [lastFullscreenIndex]
+      : []
+
+  const bootActive = bootTargets.length > 0 && isSameSelection(selected, bootTargets)
+  const finalActive = trailingPreset.length > 0 && isSameSelection(selected, trailingPreset)
+  const activePresetValue = bootActive ? 'boot' : finalActive ? 'final' : ''
+
+  const aspectStyle = {
+    '--screen-aspect': `${screen.width} / ${screen.height}`,
+  } as CSSProperties
+
+  return (
+    <section
+      className={`panel-surface gallery-panel ${hiddenOnMobile ? 'mobile-hidden' : ''}`}
+      aria-labelledby="gallery-heading"
+    >
+      <div className="panel-header-row">
+        <div>
+          <h2 id="gallery-heading" className="panel-title">
+            Container Entries
+          </h2>
+          <div className="file-meta-line mono">
+            {fileName} · {entries.length} {entries.length === 1 ? 'entry' : 'entries'} ({fullscreenCount} fullscreen · {screen.width}×{screen.height})
+          </div>
+        </div>
+      </div>
+
+      <div className="panel-scroll-body">
+        <div className="connected-stack gallery-controls-stack">
+        <div className="connected-card">
+          <Chips
+            selection="single"
+            selectionRequired
+            aria-label="Filter image entries"
+            value={filterTab}
+            onChange={(event) => {
+              const raw = event.detail?.value
+              const next = Array.isArray(raw) ? raw[0] : raw
+              if (next === 'fullscreen' || next === 'key' || next === 'all') {
+                onFilterChange(next)
+              }
+            }}
+          >
+            <Chip value="fullscreen" variant="filter" label={`Fullscreen (${fullscreenCount})`} />
+            <Chip value="key" variant="filter" label={`Boot & Key (${keyEntries.length})`} />
+            <Chip value="all" variant="filter" label={`All (${entries.length})`} />
+          </Chips>
+        </div>
+
+        <div className="connected-card preset-bar-card">
+          {(bootTargets.length > 0 || trailingPreset.length > 0) && (
+            <Chips
+              selection="single"
+              className="preset-chips-inline"
+              aria-label="Target selection presets"
+              value={activePresetValue}
+              onChange={(event) => {
+                const raw = event.detail?.value
+                const val = Array.isArray(raw) ? raw[0] : raw
+                if (val === 'boot' || val === 'final') {
+                  onSelectPreset(val)
+                } else {
+                  onSelectPreset('clear')
+                }
+              }}
+            >
+              {bootTargets.length > 0 && (
+                <Chip
+                  value="boot"
+                  variant="filter"
+                  label={
+                    bootTargets.length > 1
+                      ? `Boot Logo (${bootTargets.join(' + ')})`
+                      : `Boot Logo (${bootTargets[0]})`
+                  }
+                />
+              )}
+              {trailingPreset.length > 0 && (
+                <Chip
+                  value="final"
+                  variant="filter"
+                  label={
+                    entries.length >= 60 && trailingPreset[0] === 60
+                      ? 'Fastboot (60)'
+                      : `Final Frame (${trailingPreset[0]})`
+                  }
+                />
+              )}
+            </Chips>
+          )}
+          <Button
+            variant="tonal"
+            shape="square"
+            disabled={selected.length === 0}
+            onClick={() => onSelectPreset('clear')}
+          >
+            Clear Selection
+          </Button>
+        </div>
+      </div>
+
+      {visibleEntries.length === 0 ? (
+        <div className="filtered-empty-box" role="status">
+          <p className="state-desc">
+            No image entries match the active {screen.width}×{screen.height} {screen.pixelFormat.toUpperCase()} profile. Switch to All to inspect container byte sizes or adjust Screen Profile.
+          </p>
+          <div>
+            <Button variant="tonal" shape="round" onClick={() => onFilterChange('all')}>
+              Show All ({entries.length})
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <div className="entry-grid" style={aspectStyle}>
+          {visibleEntries.map((entry) => {
+            const isSelected = selected.includes(entry.index)
+            const thumbUrl = thumbnails[entry.index]
+            const hexOffset = `0x${entry.offset.toString(16).padStart(6, '0')}`
+            const idxStr = String(entry.index).padStart(2, '0')
+
+            return (
+              <article key={entry.index} className={`entry-card ${isSelected ? 'selected' : ''}`}>
+                <button
+                  type="button"
+                  className="entry-select-btn"
+                  disabled={!entry.isFullscreen}
+                  aria-pressed={isSelected}
+                  aria-label={
+                    entry.isFullscreen
+                      ? `Select entry #${idxStr} (${entry.label})`
+                      : `Entry #${idxStr} (${entry.label}, ${entry.rawSize} bytes raw), does not match active ${screen.width} by ${screen.height} screen`
+                  }
+                  onClick={() => onToggleEntry(entry.index)}
+                >
+                  <div className="entry-top-row">
+                    <span className="entry-idx-tag mono">
+                      #{idxStr} · {hexOffset}
+                    </span>
+                    {entry.isFullscreen && (
+                      <span className="entry-check-pill" aria-hidden="true">
+                        {isSelected ? <CheckIcon /> : null}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="entry-thumb-box">
+                    {entry.isFullscreen ? (
+                      thumbUrl ? (
+                        <img
+                          src={thumbUrl}
+                          alt={`Preview of entry #${idxStr}: ${entry.label}`}
+                          width={270}
+                          height={Math.max(1, Math.round((270 * screen.height) / screen.width))}
+                          decoding="async"
+                        />
+                      ) : (
+                        <span className="overlay-placeholder">Rendering preview...</span>
+                      )
+                    ) : (
+                      <span className="overlay-placeholder mono">
+                        Overlay
+                        <br />
+                        {entry.rawSize.toLocaleString()} B
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="entry-role">{entry.label}</div>
+                  <div className="entry-bytes mono">
+                    zlib {entry.zsize.toLocaleString()} B
+                    {entry.matchesPrimaryBoot && entry.index !== 0 ? ' · Matches #00' : ''}
+                  </div>
+                </button>
+
+                {entry.isFullscreen && (
+                  <div className="entry-card-footer">
+                    <button
+                      type="button"
+                      className="mini-action-btn"
+                      aria-label={`Download entry #${idxStr} as PNG`}
+                      onClick={() => onDownloadSinglePng(entry.index)}
+                    >
+                      <DownloadIcon width={16} height={16} />
+                      Download PNG
+                    </button>
+                  </div>
+                )}
+              </article>
+            )
+          })}
+          </div>
+        )}
+      </div>
+    </section>
+  )
+})
