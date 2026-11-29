@@ -160,3 +160,8 @@ bun run build   # type-check + static bundle in web/dist
 - `web/src/App.tsx`: PatternBlue workspace state, Material 3 UI shell, mobile pill navigation bar, and build pipeline.
 - `web/src/components/EntryGallery.tsx`: Selectable entry grid with duplicate thumbnail deduplication.
 - `web/src/components/LogoCustomizer.tsx`: Image uploader, fit controls, hex background picker, and full-screen phone bezel Carousel (`After` / `Before` / `Compare`).
+- `LICENSE`: GNU Affero General Public License v3.0 (`AGPL-3.0`).
+
+## License
+
+PatternBlue is licensed under the GNU Affero General Public License v3.0. See [`LICENSE`](LICENSE) for the full text.
