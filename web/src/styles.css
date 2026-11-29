@@ -10,12 +10,14 @@
   --shape-card: 18px;
   --shape-seam: 6px;
   color-scheme: light dark;
+  -webkit-tap-highlight-color: transparent;
 }
 
 *,
 *::before,
 *::after {
   box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
 }
 
 html,
@@ -121,6 +123,14 @@ m-split-button {
 :focus-visible {
   outline: 3px solid var(--mtrl-sys-color-primary);
   outline-offset: 2px;
+}
+
+.mtrl-ripple-wave.active {
+  opacity: 0.14;
+}
+
+button:disabled .mtrl-ripple {
+  display: none;
 }
 
 .sr-only {
@@ -269,6 +279,8 @@ m-split-button {
   font: inherit;
   font-size: 0.78rem;
   font-weight: 500;
+  user-select: none;
+  -webkit-user-select: none;
   transition: background-color 140ms ease;
 }
 
@@ -547,6 +559,10 @@ html[data-theme='dark'] {
 }
 
 .preset-btn {
+  position: relative;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -584,6 +600,10 @@ html[data-theme='dark'] {
 }
 
 .entry-select-btn {
+  position: relative;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
   appearance: none;
   border: 0;
   border-radius: 18px 18px 6px 6px;
@@ -715,6 +735,10 @@ html[data-theme='dark'] {
 }
 
 .mini-action-btn {
+  position: relative;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
   width: 100%;
   min-height: 44px;
   border-radius: 6px 6px 18px 18px;
@@ -910,6 +934,8 @@ html[data-theme='dark'] {
 
 .carousel-arrow-btn {
   position: relative;
+  user-select: none;
+  -webkit-user-select: none;
   appearance: none;
   border: 0;
   border-radius: 9999px;
@@ -1003,6 +1029,10 @@ html[data-theme='dark'] {
 }
 
 .carousel-thumb-item {
+  position: relative;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
   appearance: none;
   border: 0;
   padding: 4px;
@@ -1511,6 +1541,10 @@ html[data-theme='dark'] {
   }
 
   .mobile-nav-pill {
+    position: relative;
+    overflow: hidden;
+    user-select: none;
+    -webkit-user-select: none;
     appearance: none;
     border: 0;
     border-radius: 9999px;

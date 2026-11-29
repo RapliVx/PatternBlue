@@ -1,6 +1,7 @@
 import { memo, type CSSProperties } from 'react'
 import { Button, Chip, Chips } from 'material/react'
 import type { LogoEntryMeta, ScreenSpec } from '../lib/mtkLogo'
+import { rippleRef } from '../lib/useRipple'
 import { CheckIcon, DownloadIcon } from './Icons'
 
 export type FilterTab = 'fullscreen' | 'key' | 'all'
@@ -180,6 +181,7 @@ export const EntryGallery = memo(function EntryGallery({
             return (
               <article key={entry.index} className={`entry-card ${isSelected ? 'selected' : ''}`}>
                 <button
+                  ref={rippleRef}
                   type="button"
                   className="entry-select-btn"
                   disabled={!entry.isFullscreen}
@@ -234,6 +236,7 @@ export const EntryGallery = memo(function EntryGallery({
                 {entry.isFullscreen && (
                   <div className="entry-card-footer">
                     <button
+                      ref={rippleRef}
                       type="button"
                       className="mini-action-btn"
                       aria-label={`Download entry #${idxStr} as PNG`}

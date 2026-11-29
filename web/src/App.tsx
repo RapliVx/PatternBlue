@@ -11,6 +11,7 @@ import {
 import { applyScheme, createScheme, tonalSpot } from 'material/theme/2025'
 import { EntryGallery, type FilterTab } from './components/EntryGallery'
 import { AlertIcon, LayersIcon, MoonIcon, SlidersIcon, SunIcon, UploadIcon } from './components/Icons'
+import { rippleRef } from './lib/useRipple'
 import { LogoCustomizer, type PreviewTab } from './components/LogoCustomizer'
 import { stepScrollAutoHide, type PanelScrollState } from './lib/scrollNav'
 import {
@@ -851,6 +852,7 @@ export default function App() {
               </Button>
 
               <button
+                ref={rippleRef}
                 type="button"
                 className="icon-btn-inline"
                 aria-label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}
@@ -906,6 +908,7 @@ export default function App() {
               </div>
             </div>
             <button
+              ref={rippleRef}
               type="button"
               className="preset-btn"
               onClick={() => setErrorMsg(null)}
@@ -1047,6 +1050,7 @@ export default function App() {
               return (
                 <button
                   key={item.view}
+                  ref={rippleRef}
                   type="button"
                   className={`mobile-nav-pill ${isActive ? 'active' : ''}`}
                   aria-pressed={isActive}

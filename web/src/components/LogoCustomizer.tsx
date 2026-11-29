@@ -6,6 +6,7 @@ import {
   type LogoEntryMeta,
   type ScreenSpec,
 } from '../lib/mtkLogo'
+import { rippleRef } from '../lib/useRipple'
 import { ChevronLeftIcon, ChevronRightIcon, DownloadIcon, ImageIcon, SlidersIcon } from './Icons'
 
 export type PreviewTab = 'after' | 'before' | 'compare'
@@ -101,7 +102,6 @@ export const LogoCustomizer = memo(function LogoCustomizer({
   const carouselHostRef = useRef<HTMLDivElement | null>(null)
   const carouselRef = useRef<CarouselComponent | null>(null)
   const railRef = useRef<HTMLDivElement | null>(null)
-  const thumbRefs = useRef<Record<number, HTMLButtonElement | null>>({})
 
   const [activeEntryIndex, setActiveEntryIndex] = useState<number | null>(selectedIndices[0] ?? null)
 
@@ -221,7 +221,7 @@ export const LogoCustomizer = memo(function LogoCustomizer({
   useEffect(() => {
     if (resolvedActiveIndex === null) return
     const rail = railRef.current
-    const thumb = thumbRefs.current[resolvedActiveIndex]
+    const thumb = rail?.querySelector<HTMLButtonElement>(`[data-thumb-idx="${resolvedActiveIndex}"]`)
     if (!rail || !thumb) return
     const railRect = rail.getBoundingClientRect()
     const thumbRect = thumb.getBoundingClientRect()
@@ -387,6 +387,7 @@ export const LogoCustomizer = memo(function LogoCustomizer({
             <div className="carousel-nav-row">
               {selectedIndices.length > 1 && (
                 <button
+                  ref={rippleRef}
                   type="button"
                   className="carousel-arrow-btn"
                   aria-label="Previous selected entry"
@@ -415,6 +416,7 @@ export const LogoCustomizer = memo(function LogoCustomizer({
 
               {selectedIndices.length > 1 && (
                 <button
+                  ref={rippleRef}
                   type="button"
                   className="carousel-arrow-btn"
                   aria-label="Next selected entry"
@@ -445,9 +447,8 @@ export const LogoCustomizer = memo(function LogoCustomizer({
                   return (
                     <button
                       key={entryIdx}
-                      ref={(el) => {
-                        thumbRefs.current[entryIdx] = el
-                      }}
+                      ref={rippleRef}
+                      data-thumb-idx={entryIdx}
                       type="button"
                       role="tab"
                       aria-selected={isActive}
