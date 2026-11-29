@@ -25,11 +25,11 @@ jobs:
         uses: oven-sh/setup-bun@v2
 
       - name: Install dependencies
-        working-directory: mtk-logo/web
+        working-directory: web
         run: bun install --frozen-lockfile
 
       - name: Build PatternBlue Web Studio
-        working-directory: mtk-logo/web
+        working-directory: web
         run: bun run build
 
       - name: Setup Pages
@@ -38,7 +38,7 @@ jobs:
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:
-          path: mtk-logo/web/dist
+          path: web/dist
 
   deploy:
     environment:

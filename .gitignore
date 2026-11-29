@@ -2,6 +2,6 @@
 *.bin
 __pycache__/
 *.py[cod]
-mtk-logo/web/node_modules/
-mtk-logo/web/dist/
+web/node_modules/
+web/dist/
 .DS_Store
