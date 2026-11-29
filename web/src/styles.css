@@ -606,10 +606,6 @@ html[data-theme='dark'] {
   transition: transform 180ms var(--ease-md3);
 }
 
-.entry-card.selected {
-  --card-outer: 22px;
-}
-
 .entry-card.pos-start {
   --card-tr: var(--card-seam);
   --card-br: var(--card-seam);
@@ -625,6 +621,14 @@ html[data-theme='dark'] {
   --card-tr: var(--card-seam);
   --card-bl: var(--card-seam);
   --card-br: var(--card-seam);
+}
+
+.entry-card.selected {
+  --card-outer: 22px;
+  --card-tl: var(--card-outer);
+  --card-tr: var(--card-outer);
+  --card-bl: var(--card-outer);
+  --card-br: var(--card-outer);
 }
 
 .entry-select-btn {
