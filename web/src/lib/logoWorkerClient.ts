@@ -5,6 +5,8 @@ import {
   finalizeParsedLogo,
   parseLogoBin,
   renderEntryToPngBlob,
+  type EncodeTargetSpec,
+  type LogoEntryMeta,
   type ParsedLogo,
   type ScreenSpec,
 } from './mtkLogo'
@@ -166,17 +168,35 @@ export async function parseLogoBinParallel(
   return finalizeParsedLogo(extracted, rawSizes)
 }
 
+export function getEntryTargetSpec(meta: LogoEntryMeta, screen: ScreenSpec): EncodeTargetSpec | null {
+  if (meta.isFullscreen) {
+    return {
+      width: screen.width,
+      height: screen.height,
+      pixelFormat: screen.pixelFormat,
+    }
+  }
+  if (meta.overlaySpec) {
+    return {
+      width: meta.overlaySpec.width,
+      height: meta.overlaySpec.height,
+      pixelFormat: screen.pixelFormat,
+    }
+  }
+  return null
+}
+
 /**
- * Compresses full-frame RGBA pixels with zlib level 9 inside a background Worker
+ * Compresses full-frame or overlay RGBA pixels with zlib level 9 inside a background Worker
  * using zero-copy ArrayBuffer transfer.
  */
 export async function encodeZlibOffThread(
   rgbaPixels: Uint8ClampedArray | Uint8Array,
-  screen: ScreenSpec,
+  target: EncodeTargetSpec,
 ): Promise<Uint8Array> {
   const workers = ensurePool()
   if (!workers || workers.length === 0) {
-    return encodeRgbaPixelsToTargetZlib(rgbaPixels, screen)
+    return encodeRgbaPixelsToTargetZlib(rgbaPixels, target)
   }
   const slot = workers.find((s) => s.activeJobs.size === 0) ?? workers[0]
   const copy = sliceToArrayBuffer(
@@ -184,15 +204,15 @@ export async function encodeZlibOffThread(
   )
   const res = await dispatchToSlot<{ buffer: ArrayBuffer }>(
     slot,
-    { type: 'encodeZlib', rgbaBuffer: copy, screen },
+    { type: 'encodeZlib', rgbaBuffer: copy, target },
     [copy],
   )
   return new Uint8Array(res.buffer)
 }
 
 /**
- * Renders fullscreen entry thumbnails off-main-thread in priority order,
- * deduplicating identical compressed blobs and batching React state flushes.
+ * Renders decodable entry thumbnails (both fullscreen and detected small overlays) off-main-thread
+ * in priority order, deduplicating identical compressed blobs and batching React state flushes.
  */
 export async function renderThumbnailsFast(
   logoData: ParsedLogo,
@@ -200,10 +220,12 @@ export async function renderThumbnailsFast(
   isCancelled: () => boolean,
   onBatch: (updates: Record<number, string>, createdUrls: string[]) => void,
 ): Promise<number> {
-  const fsIndices = logoData.meta.filter((m) => m.isFullscreen).map((m) => m.index)
-  if (fsIndices.length === 0) return 0
+  const decodableIndices = logoData.meta
+    .filter((m) => Boolean(getEntryTargetSpec(m, logoData.screen)))
+    .map((m) => m.index)
+  if (decodableIndices.length === 0) return 0
 
-  const dupMap = buildDuplicateSourceMap(logoData.entries, fsIndices)
+  const dupMap = buildDuplicateSourceMap(logoData.entries, decodableIndices)
   const reverseDuplicates = new Map<number, number[]>()
   for (const [entryIdx, canonicalIdx] of dupMap.entries()) {
     const group = reverseDuplicates.get(canonicalIdx)
@@ -222,7 +244,7 @@ export async function renderThumbnailsFast(
       orderedCanonicals.push(canonical)
     }
   }
-  for (const idx of fsIndices) {
+  for (const idx of decodableIndices) {
     const canonical = dupMap.get(idx)
     if (canonical !== undefined && !pushed.has(canonical)) {
       pushed.add(canonical)
@@ -265,9 +287,11 @@ export async function renderThumbnailsFast(
     for (let i = 0; i < orderedCanonicals.length; i += 1) {
       if (isCancelled()) return orderedCanonicals.length
       const canonicalIdx = orderedCanonicals[i]
+      const target = getEntryTargetSpec(logoData.meta[canonicalIdx], logoData.screen)
+      if (!target) continue
       const blob = await renderEntryToPngBlob(
         logoData.entries[canonicalIdx],
-        logoData.screen,
+        target,
         240,
         'image/webp',
       )
@@ -280,10 +304,14 @@ export async function renderThumbnailsFast(
 
   // Render priority frames first so selected Boot / Key previews appear almost instantly, then parallelize remaining frames
   const renderOneViaWorker = async (slot: WorkerSlot, canonicalIdx: number) => {
+    const target = getEntryTargetSpec(logoData.meta[canonicalIdx], logoData.screen)
+    if (!target) {
+      throw new Error(`Missing target dimensions for entry #${canonicalIdx}.`)
+    }
     const buf = sliceToArrayBuffer(logoData.entries[canonicalIdx])
     const res = await dispatchToSlot<{ buffer: ArrayBuffer; mimeType: string }>(
       slot,
-      { type: 'thumb', index: canonicalIdx, buffer: buf, screen: logoData.screen, maxWidth: 240 },
+      { type: 'thumb', index: canonicalIdx, buffer: buf, target, maxWidth: 240 },
       [buf],
     )
     return new Blob([res.buffer], { type: res.mimeType })
@@ -318,4 +346,13 @@ export async function renderThumbnailsFast(
   }
 
   return orderedCanonicals.length
+}
+
+/** Renders a single entry thumbnail (used when switching inferred overlay dimensions). */
+export async function renderSingleEntryThumbnailUrl(
+  entryBlob: Uint8Array,
+  target: EncodeTargetSpec,
+): Promise<string> {
+  const blob = await renderEntryToPngBlob(entryBlob, target, 240, 'image/webp')
+  return URL.createObjectURL(blob)
 }

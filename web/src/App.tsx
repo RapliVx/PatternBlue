@@ -16,7 +16,9 @@ import { LogoCustomizer, type PreviewTab } from './components/LogoCustomizer'
 import { stepScrollAutoHide, type PanelScrollState } from './lib/scrollNav'
 import {
   encodeZlibOffThread,
+  getEntryTargetSpec,
   parseLogoBinParallel,
+  renderSingleEntryThumbnailUrl,
   renderThumbnailsFast,
   warmUpLogoWorkers,
 } from './lib/logoWorkerClient'
@@ -33,11 +35,13 @@ import {
   renderCustomPreviewStage,
   renderEntryToPngBlob,
   repackLogoBin,
+  setEntryOverlayDimension,
   type FitMode,
   type ParsedLogo,
   type PixelFormat,
-  type ScreenSpec,
+  type RotationDeg,
 } from './lib/mtkLogo'
+import { buildKsuMagiskModuleZip, buildRecoveryFlashableZip } from './lib/flashableZip'
 import {
   deleteDeviceBookmark,
   loadDeviceBookmarks,
@@ -66,10 +70,19 @@ export interface SlotReplacement {
   file: File
   fitMode: FitMode
   bgHex: string
+  scalePct: number
+  rotateDeg: RotationDeg
   previewUrl: string | null
   zlibBlob: Uint8Array | null
   isEncoding: boolean
   revision: number
+}
+
+interface FlashHelperData {
+  fileName: string
+  bytes: Uint8Array
+  screenLabel: string
+  hasMtkHeader: boolean
 }
 
 interface LoadingState {
@@ -115,6 +128,9 @@ export default function App() {
   const [focusedEntryIndex, setFocusedEntryIndex] = useState<number | null>(null)
   const [bulkEditMode, setBulkEditMode] = useState<boolean>(false)
   const [defaultFitMode, setDefaultFitMode] = useState<FitMode>('contain')
+  const [defaultScalePct, setDefaultScalePct] = useState<number>(100)
+  const [scaleInput, setScaleInput] = useState<number>(100)
+  const [defaultRotateDeg, setDefaultRotateDeg] = useState<RotationDeg>(0)
   const [defaultBgHex, setDefaultBgHex] = useState<string>('000000')
   const [bgHexInput, setBgHexInput] = useState<string>('000000')
   const [bgHexError, setBgHexError] = useState<string | null>(null)
@@ -129,7 +145,7 @@ export default function App() {
   const [draftBudgetKey, setDraftBudgetKey] = useState<string>('16')
   const [bookmarkName, setBookmarkName] = useState<string>('')
   const [deviceBookmarks, setDeviceBookmarks] = useState<DeviceBookmark[]>(() => loadDeviceBookmarks())
-  const [flashHelperFile, setFlashHelperFile] = useState<string | null>(null)
+  const [flashHelper, setFlashHelper] = useState<FlashHelperData | null>(null)
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null)
 
@@ -312,6 +328,7 @@ export default function App() {
 
   const activeSlot = resolvedFocusedIndex !== null ? stagedSlots[resolvedFocusedIndex] : undefined
   const activeFitMode = activeSlot?.fitMode ?? defaultFitMode
+  const activeRotateDeg = activeSlot?.rotateDeg ?? defaultRotateDeg
 
   const stagedCount = Object.keys(stagedSlots).length
   const stagedSlotIndices = useMemo(
@@ -333,6 +350,10 @@ export default function App() {
     setBgHexInput(nextBg)
     setBgHexError(null)
   }, [resolvedFocusedIndex, activeSlot?.bgHex, defaultBgHex])
+
+  useEffect(() => {
+    setScaleInput(activeSlot?.scalePct ?? defaultScalePct)
+  }, [resolvedFocusedIndex, activeSlot?.scalePct, defaultScalePct])
 
   // Revoke only preview URLs that are no longer referenced by any staged slot
   useEffect(() => {
@@ -535,7 +556,8 @@ export default function App() {
     [appendLog, pickInitialTargets, renderThumbnailsForParsed, revokeThumbnails],
   )
 
-  const parsedScreen: ScreenSpec | null = parsed ? parsed.screen : null
+  const parsedRef = useRef<ParsedLogo | null>(null)
+  parsedRef.current = parsed
   const stagedSlotsRef = useRef(stagedSlots)
   stagedSlotsRef.current = stagedSlots
 
@@ -545,10 +567,12 @@ export default function App() {
       file: File,
       fitMode: FitMode,
       bgHex: string,
-      screenOverride?: ScreenSpec,
+      scalePct = 100,
+      rotateDeg: RotationDeg = 0,
+      parsedOverride?: ParsedLogo,
     ) => {
-      const targetScreen = screenOverride ?? parsedScreen
-      if (!targetScreen || targetIndices.length === 0) return
+      const targetParsed = parsedOverride ?? parsedRef.current
+      if (!targetParsed || targetIndices.length === 0) return
 
       try {
         normalizeHexColor(bgHex)
@@ -561,125 +585,160 @@ export default function App() {
       }
 
       const uniqueTargets = Array.from(new Set(targetIndices)).sort((a, b) => a - b)
-      const batchRev = ++encodeRevisionRef.current
+      const byTargetSpec = new Map<
+        string,
+        { spec: ReturnType<typeof getEntryTargetSpec>; indices: number[] }
+      >()
+      for (const idx of uniqueTargets) {
+        const meta = targetParsed.meta[idx]
+        if (!meta) continue
+        const spec = getEntryTargetSpec(meta, targetParsed.screen)
+        if (!spec) continue
+        const key = `${spec.width}x${spec.height}:${spec.pixelFormat}`
+        const existing = byTargetSpec.get(key)
+        if (existing) {
+          existing.indices.push(idx)
+        } else {
+          byTargetSpec.set(key, { spec, indices: [idx] })
+        }
+      }
+      if (byTargetSpec.size === 0) return
+
       const generation = containerGenerationRef.current
-      const t0 = performance.now()
+      const subJobs = Array.from(byTargetSpec.values()).map((group) => ({
+        spec: group.spec!,
+        indices: group.indices,
+        rev: ++encodeRevisionRef.current,
+      }))
 
       setStagedSlots((prev) => {
         const next = { ...prev }
-        for (const idx of uniqueTargets) {
-          next[idx] = {
-            file,
-            fitMode,
-            bgHex,
-            previewUrl: prev[idx]?.previewUrl ?? null,
-            zlibBlob: null,
-            isEncoding: true,
-            revision: batchRev,
+        for (const job of subJobs) {
+          for (const idx of job.indices) {
+            next[idx] = {
+              file,
+              fitMode,
+              bgHex,
+              scalePct,
+              rotateDeg,
+              previewUrl: prev[idx]?.previewUrl ?? null,
+              zlibBlob: null,
+              isEncoding: true,
+              revision: job.rev,
+            }
           }
         }
         return next
       })
 
-      try {
-        // Phase 1: instantaneous lightweight WebP visual preview (<15ms), encoded once for the group
-        const staged = await renderCustomPreviewStage(file, targetScreen, fitMode, bgHex)
-        if (containerGenerationRef.current !== generation) return
+      await Promise.all(
+        subJobs.map(async (job) => {
+          const t0 = performance.now()
+          try {
+            const staged = await renderCustomPreviewStage(
+              file,
+              job.spec,
+              fitMode,
+              bgHex,
+              scalePct,
+              rotateDeg,
+            )
+            if (containerGenerationRef.current !== generation) return
 
-        const nextUrl = URL.createObjectURL(staged.previewBlob)
-        stagedUrlsRef.current.add(nextUrl)
-        let urlUsed = false
+            const nextUrl = URL.createObjectURL(staged.previewBlob)
+            stagedUrlsRef.current.add(nextUrl)
+            let urlUsed = false
 
-        setStagedSlots((prev) => {
-          let changed = false
-          const next = { ...prev }
-          for (const idx of uniqueTargets) {
-            const cur = prev[idx]
-            if (cur && cur.revision === batchRev) {
-              next[idx] = { ...cur, previewUrl: nextUrl }
-              urlUsed = true
-              changed = true
+            setStagedSlots((prev) => {
+              let changed = false
+              const next = { ...prev }
+              for (const idx of job.indices) {
+                const cur = prev[idx]
+                if (cur && cur.revision === job.rev) {
+                  next[idx] = { ...cur, previewUrl: nextUrl }
+                  urlUsed = true
+                  changed = true
+                }
+              }
+              if (!urlUsed) {
+                URL.revokeObjectURL(nextUrl)
+                stagedUrlsRef.current.delete(nextUrl)
+              }
+              return changed ? next : prev
+            })
+            if (urlUsed) {
+              setPreviewTab('after')
             }
-          }
-          if (!urlUsed) {
-            URL.revokeObjectURL(nextUrl)
-            stagedUrlsRef.current.delete(nextUrl)
-          }
-          return changed ? next : prev
-        })
-        if (urlUsed) {
-          setPreviewTab('after')
-        }
 
-        // Phase 2: off-main-thread zlib level 9 compression, computed once and shared across target group
-        const zlibBlob = await encodeZlibOffThread(staged.rgba, targetScreen)
-        if (containerGenerationRef.current !== generation) return
+            const zlibBlob = await encodeZlibOffThread(staged.rgba, job.spec)
+            if (containerGenerationRef.current !== generation) return
 
-        let applied = false
-        setStagedSlots((prev) => {
-          let changed = false
-          const next = { ...prev }
-          for (const idx of uniqueTargets) {
-            const cur = prev[idx]
-            if (cur && cur.revision === batchRev) {
-              next[idx] = { ...cur, zlibBlob, isEncoding: false }
-              changed = true
-              applied = true
-            }
+            let applied = false
+            setStagedSlots((prev) => {
+              let changed = false
+              const next = { ...prev }
+              for (const idx of job.indices) {
+                const cur = prev[idx]
+                if (cur && cur.revision === job.rev) {
+                  next[idx] = { ...cur, zlibBlob, isEncoding: false }
+                  changed = true
+                  applied = true
+                }
+              }
+              return changed ? next : prev
+            })
+
+            if (!applied) return
+
+            const newSize = zlibBlob.length
+            const expectedRaw = job.spec.width * job.spec.height * bytesPerPixel(job.spec.pixelFormat)
+            appendLog(
+              'IMAGE',
+              `Encode ${file.name} (${staged.sourceWidth}x${staged.sourceHeight}) -> ${job.spec.width}x${job.spec.height} ${job.spec.pixelFormat.toUpperCase()} scale=${scalePct}% rot=${rotateDeg}deg zlib ${newSize.toLocaleString()} B for [${job.indices.map((i) => `#${String(i).padStart(2, '0')}`).join(', ')}]`,
+              {
+                fileName: file.name,
+                fileSizeBytes: file.size,
+                targetDimensions: `${job.spec.width}x${job.spec.height}`,
+                pixelFormat: job.spec.pixelFormat,
+                fitMode,
+                scalePct,
+                rotateDeg,
+                backgroundHex: staged.normalizedHex,
+                rawBytes: expectedRaw,
+                compressedZlibBytes: newSize,
+                targetIndices: job.indices,
+                encodeTimeMs: Math.round(performance.now() - t0),
+              },
+            )
+          } catch (err) {
+            if (containerGenerationRef.current !== generation) return
+            const msg = err instanceof Error ? err.message : 'Failed to process replacement image.'
+            setStagedSlots((prev) => {
+              let changed = false
+              const next = { ...prev }
+              for (const idx of job.indices) {
+                const cur = prev[idx]
+                if (cur && cur.revision === job.rev) {
+                  next[idx] = { ...cur, isEncoding: false }
+                  changed = true
+                }
+              }
+              return changed ? next : prev
+            })
+            setErrorMsg(msg)
+            appendLog('ERROR', `Failed to encode ${file.name}: ${msg}`, {
+              fileName: file.name,
+              fitMode,
+              scalePct,
+              rotateDeg,
+              bgHex,
+              targetIndices: job.indices,
+            })
           }
-          return changed ? next : prev
-        })
-
-        if (!applied) return
-
-        const newSize = zlibBlob.length
-        const expectedRaw = targetScreen.width * targetScreen.height * bytesPerPixel(targetScreen.pixelFormat)
-        appendLog(
-          'IMAGE',
-          `Encode ${file.name} (${staged.sourceWidth}x${staged.sourceHeight}) -> ${targetScreen.width}x${targetScreen.height} ${targetScreen.pixelFormat.toUpperCase()} zlib ${newSize.toLocaleString()} B for [${uniqueTargets.map((i) => `#${String(i).padStart(2, '0')}`).join(', ')}]`,
-          {
-            fileName: file.name,
-            fileSizeBytes: file.size,
-            fileType: file.type || 'unknown',
-            sourceDimensions: `${staged.sourceWidth}x${staged.sourceHeight}`,
-            targetDimensions: `${targetScreen.width}x${targetScreen.height}`,
-            pixelFormat: targetScreen.pixelFormat,
-            fitMode,
-            drawRect: staged.rect,
-            backgroundHex: staged.normalizedHex,
-            rawBytes: expectedRaw,
-            compressedZlibBytes: newSize,
-            compressionRatioPct: Number(((newSize / expectedRaw) * 100).toFixed(2)),
-            previewBytes: staged.previewBlob.size,
-            targetIndices: uniqueTargets,
-            encodeTimeMs: Math.round(performance.now() - t0),
-          },
-        )
-      } catch (err) {
-        if (containerGenerationRef.current !== generation) return
-        const msg = err instanceof Error ? err.message : 'Failed to process replacement image.'
-        setStagedSlots((prev) => {
-          let changed = false
-          const next = { ...prev }
-          for (const idx of uniqueTargets) {
-            const cur = prev[idx]
-            if (cur && cur.revision === batchRev) {
-              next[idx] = { ...cur, isEncoding: false }
-              changed = true
-            }
-          }
-          return changed ? next : prev
-        })
-        setErrorMsg(msg)
-        appendLog('ERROR', `Failed to encode ${file.name}: ${msg}`, {
-          fileName: file.name,
-          fitMode,
-          bgHex,
-          targetIndices: uniqueTargets,
-        })
-      }
+        }),
+      )
     },
-    [appendLog, parsedScreen],
+    [appendLog],
   )
 
   const stagedReadyEntries = useMemo(() => {
@@ -725,26 +784,38 @@ export default function App() {
   const handlePickCustomImage = useCallback(
     (file: File) => {
       if (!parsed) return
-      const validTargets = selectedIndices.filter((idx) => parsed.meta[idx]?.isFullscreen)
-      const targets = validTargets.length > 0 ? validTargets : resolvedFocusedIndex !== null ? [resolvedFocusedIndex] : []
+      const validTargets = selectedIndices.filter((idx) => {
+        const meta = parsed.meta[idx]
+        return Boolean(meta && getEntryTargetSpec(meta, parsed.screen))
+      })
+      const targets =
+        validTargets.length > 0 ? validTargets : resolvedFocusedIndex !== null ? [resolvedFocusedIndex] : []
       if (targets.length === 0) return
       const fitToUse = activeSlot?.fitMode ?? defaultFitMode
       const bgToUse = activeSlot?.bgHex ?? defaultBgHex
+      const scaleToUse = activeSlot?.scalePct ?? defaultScalePct
+      const rotateToUse = activeSlot?.rotateDeg ?? defaultRotateDeg
       appendLog('IMAGE', `Selected replacement image: ${file.name} (${file.size.toLocaleString()} B)`, {
         targetIndices: targets,
         bulkEditMode,
         fitMode: fitToUse,
+        scalePct: scaleToUse,
+        rotateDeg: rotateToUse,
         bgHex: bgToUse,
       })
-      void stageEncodeGroup(targets, file, fitToUse, bgToUse)
+      void stageEncodeGroup(targets, file, fitToUse, bgToUse, scaleToUse, rotateToUse)
     },
     [
       activeSlot?.bgHex,
       activeSlot?.fitMode,
+      activeSlot?.rotateDeg,
+      activeSlot?.scalePct,
       appendLog,
       bulkEditMode,
       defaultBgHex,
       defaultFitMode,
+      defaultRotateDeg,
+      defaultScalePct,
       parsed,
       resolvedFocusedIndex,
       selectedIndices,
@@ -753,27 +824,74 @@ export default function App() {
   )
 
   const reencodeSelectedStaged = useCallback(
-    (patch: { fitMode?: FitMode; bgHex?: string }) => {
-      const groupedByFile = new Map<File, { indices: number[]; fitMode: FitMode; bgHex: string }>()
-      for (const idx of selectedIndices) {
+    (patch: {
+      fitMode?: FitMode
+      bgHex?: string
+      scalePct?: number
+      rotateDeg?: RotationDeg
+    }) => {
+      const targetIds =
+        selectedIndices.length > 0
+          ? selectedIndices
+          : resolvedFocusedIndex !== null
+            ? [resolvedFocusedIndex]
+            : []
+      const grouped = new Map<
+        string,
+        {
+          indices: number[]
+          file: File
+          fitMode: FitMode
+          bgHex: string
+          scalePct: number
+          rotateDeg: RotationDeg
+        }
+      >()
+      for (const idx of targetIds) {
         const cur = stagedSlotsRef.current[idx]
         if (!cur) continue
-        const existing = groupedByFile.get(cur.file)
-        if (existing) {
-          existing.indices.push(idx)
+        const nextFit = patch.fitMode ?? cur.fitMode
+        const nextBg = patch.bgHex ?? cur.bgHex
+        const nextScale = patch.scalePct ?? cur.scalePct
+        const nextRotate = patch.rotateDeg ?? cur.rotateDeg
+        let matchedKey: string | undefined
+        for (const [k, grp] of grouped) {
+          if (
+            grp.file === cur.file &&
+            grp.fitMode === nextFit &&
+            grp.bgHex === nextBg &&
+            grp.scalePct === nextScale &&
+            grp.rotateDeg === nextRotate
+          ) {
+            matchedKey = k
+            break
+          }
+        }
+        if (matchedKey) {
+          grouped.get(matchedKey)!.indices.push(idx)
         } else {
-          groupedByFile.set(cur.file, {
+          grouped.set(`g:${grouped.size}`, {
             indices: [idx],
-            fitMode: patch.fitMode ?? cur.fitMode,
-            bgHex: patch.bgHex ?? cur.bgHex,
+            file: cur.file,
+            fitMode: nextFit,
+            bgHex: nextBg,
+            scalePct: nextScale,
+            rotateDeg: nextRotate,
           })
         }
       }
-      for (const [file, group] of groupedByFile) {
-        void stageEncodeGroup(group.indices, file, group.fitMode, group.bgHex)
+      for (const grp of grouped.values()) {
+        void stageEncodeGroup(
+          grp.indices,
+          grp.file,
+          grp.fitMode,
+          grp.bgHex,
+          grp.scalePct,
+          grp.rotateDeg,
+        )
       }
     },
-    [selectedIndices, stageEncodeGroup],
+    [resolvedFocusedIndex, selectedIndices, stageEncodeGroup],
   )
 
   const handleFitChange = useCallback(
@@ -783,6 +901,56 @@ export default function App() {
       reencodeSelectedStaged({ fitMode: nextFit })
     },
     [appendLog, reencodeSelectedStaged],
+  )
+
+  const handleScaleCommit = useCallback(
+    (nextScale: number) => {
+      const clamped = Math.max(25, Math.min(150, Math.round(nextScale)))
+      setScaleInput(clamped)
+      setDefaultScalePct(clamped)
+      appendLog('SCALE', `Changed scale percentage to ${clamped}%`)
+      reencodeSelectedStaged({ scalePct: clamped })
+    },
+    [appendLog, reencodeSelectedStaged],
+  )
+
+  const handleRotateChange = useCallback(
+    (nextDeg: RotationDeg) => {
+      setDefaultRotateDeg(nextDeg)
+      appendLog('ROTATE', `Changed image rotation to ${nextDeg}deg`)
+      reencodeSelectedStaged({ rotateDeg: nextDeg })
+    },
+    [appendLog, reencodeSelectedStaged],
+  )
+
+  const handleOverlayDimensionChange = useCallback(
+    (entryIndex: number, width: number, height: number) => {
+      if (!parsed) return
+      const nextParsed = setEntryOverlayDimension(parsed, entryIndex, width, height)
+      setParsed(nextParsed)
+      const targetSpec = { width, height, pixelFormat: nextParsed.screen.pixelFormat }
+      void renderSingleEntryThumbnailUrl(nextParsed.entries[entryIndex], targetSpec)
+        .then((url) => {
+          thumbUrlsRef.current.push(url)
+          setThumbnails((prev) => ({ ...prev, [entryIndex]: url }))
+        })
+        .catch(() => {})
+
+      const existing = stagedSlotsRef.current[entryIndex]
+      if (existing) {
+        void stageEncodeGroup(
+          [entryIndex],
+          existing.file,
+          existing.fitMode,
+          existing.bgHex,
+          existing.scalePct,
+          existing.rotateDeg,
+          nextParsed,
+        )
+      }
+      setToastMsg(`Overlay #${String(entryIndex).padStart(2, '0')} set to ${width}×${height} px.`)
+    },
+    [parsed, stageEncodeGroup],
   )
 
   const handleBgHexChange = useCallback(
@@ -920,15 +1088,18 @@ export default function App() {
   const handleDownloadSinglePng = useCallback(
     async (index: number) => {
       if (!parsed) return
+      const meta = parsed.meta[index]
+      const target = meta ? getEntryTargetSpec(meta, parsed.screen) : null
+      if (!target) return
       const t0 = performance.now()
       try {
-        const blob = await renderEntryToPngBlob(parsed.entries[index], parsed.screen, parsed.screen.width)
+        const blob = await renderEntryToPngBlob(parsed.entries[index], target, target.width)
         const file = `idx_${String(index).padStart(2, '0')}.png`
         triggerDownloadBlob(blob, file)
         setToastMsg(`Downloading ${file}`)
         appendLog('EXPORT', `Exported single PNG: ${file}`, {
           index,
-          label: parsed.meta[index]?.label ?? '',
+          label: meta?.label ?? '',
           fileName: file,
           pngBytes: blob.size,
           sourceZlibBytes: parsed.entries[index]?.length ?? 0,
@@ -945,15 +1116,17 @@ export default function App() {
 
   const handleExportZip = useCallback(async () => {
     if (!parsed) return
-    const allFullscreenIndices = parsed.meta.filter((m) => m.isFullscreen).map((m) => m.index)
-    if (allFullscreenIndices.length === 0) return
+    const decodableIndices = parsed.meta
+      .filter((m) => Boolean(getEntryTargetSpec(m, parsed.screen)))
+      .map((m) => m.index)
+    if (decodableIndices.length === 0) return
     const t0 = performance.now()
     try {
-      const zipBlob = await exportEntriesAsZipBlob(parsed, allFullscreenIndices)
+      const zipBlob = await exportEntriesAsZipBlob(parsed, decodableIndices)
       triggerDownloadBlob(zipBlob, 'extracted_logos.zip')
-      setToastMsg(`Downloading ${allFullscreenIndices.length} PNGs in extracted_logos.zip`)
-      appendLog('EXPORT', `Exported ZIP archive (${allFullscreenIndices.length} PNGs)`, {
-        indices: allFullscreenIndices,
+      setToastMsg(`Downloading ${decodableIndices.length} PNGs in extracted_logos.zip`)
+      appendLog('EXPORT', `Exported ZIP archive (${decodableIndices.length} PNGs)`, {
+        indices: decodableIndices,
         fileName: 'extracted_logos.zip',
         zipBytes: zipBlob.size,
         elapsedMs: Math.round(performance.now() - t0),
@@ -961,7 +1134,7 @@ export default function App() {
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to create ZIP archive.'
       setErrorMsg(msg)
-      appendLog('ERROR', `ZIP export failed: ${msg}`, { indices: allFullscreenIndices })
+      appendLog('ERROR', `ZIP export failed: ${msg}`, { indices: decodableIndices })
     }
   }, [appendLog, parsed])
 
@@ -989,7 +1162,12 @@ export default function App() {
       triggerDownloadBlob(blob, outFileName)
       setConfirmOpen(false)
       setCopiedKey(null)
-      setFlashHelperFile(outFileName)
+      setFlashHelper({
+        fileName: outFileName,
+        bytes,
+        screenLabel: `${parsed.screen.width}x${parsed.screen.height} ${parsed.screen.pixelFormat.toUpperCase()}`,
+        hasMtkHeader: parsed.hasMtkHeader,
+      })
       setToastMsg(`Built ${outFileName} (${totalSz.toLocaleString()} B).`)
       appendLog(
         'REPACK',
@@ -1020,6 +1198,32 @@ export default function App() {
     }
   }
 
+  const handleDownloadRecoveryZip = () => {
+    if (!flashHelper) return
+    const stem = flashHelper.fileName.replace(/\.[^.]+$/, '') || 'logo_custom'
+    const zipName = `${stem}_recovery.zip`
+    const blob = buildRecoveryFlashableZip(flashHelper.bytes, {
+      sourceFileName: flashHelper.fileName,
+      screenLabel: flashHelper.screenLabel,
+      hasMtkHeader: flashHelper.hasMtkHeader,
+    })
+    triggerDownloadBlob(blob, zipName)
+    setToastMsg(`Downloading ${zipName} (Custom Recovery).`)
+  }
+
+  const handleDownloadKsuZip = () => {
+    if (!flashHelper) return
+    const stem = flashHelper.fileName.replace(/\.[^.]+$/, '') || 'logo_custom'
+    const zipName = `${stem}_ksu_magisk.zip`
+    const blob = buildKsuMagiskModuleZip(flashHelper.bytes, {
+      sourceFileName: flashHelper.fileName,
+      screenLabel: flashHelper.screenLabel,
+      hasMtkHeader: flashHelper.hasMtkHeader,
+    })
+    triggerDownloadBlob(blob, zipName)
+    setToastMsg(`Downloading ${zipName} (KSU / APatch / Magisk).`)
+  }
+
   const handleOpenProfileModal = useCallback(() => {
     if (!parsed) return
     setDraftWidth(parsed.screen.width)
@@ -1044,7 +1248,7 @@ export default function App() {
     setParsed(nextParsed)
     setPayloadBudgetBytes(nextBudget)
 
-    const validSelected = selectedIndices.filter((idx) => nextParsed.meta[idx]?.isFullscreen)
+    const validSelected = selectedIndices.filter((idx) => Boolean(getEntryTargetSpec(nextParsed.meta[idx], nextParsed.screen)))
     const nextSelected = validSelected.length > 0 ? validSelected : pickInitialTargets(nextParsed)
     setSelectedIndices(nextSelected)
     setFocusedEntryIndex(nextSelected[0] ?? null)
@@ -1052,15 +1256,35 @@ export default function App() {
     setProfileOpen(false)
     setToastMsg(`Screen profile updated to ${safeW}×${safeH} ${draftFormat.toUpperCase()}.`)
 
-    // Re-encode any still-valid fullscreen staged groups cleanly for the updated screen profile
-    const groups = new Map<string, { indices: number[]; file: File; fitMode: FitMode; bgHex: string }>()
+    // Re-encode still-valid decodable staged groups cleanly for the updated screen profile
+    const groups = new Map<
+      string,
+      {
+        indices: number[]
+        file: File
+        fitMode: FitMode
+        bgHex: string
+        scalePct: number
+        rotateDeg: RotationDeg
+      }
+    >()
     const nextSlots: Record<number, SlotReplacement> = {}
     for (const [k, slot] of Object.entries(stagedSlots)) {
       const idx = Number(k)
-      if (!nextParsed.meta[idx]?.isFullscreen) continue
+      const meta = nextParsed.meta[idx]
+      if (!meta || !getEntryTargetSpec(meta, nextParsed.screen)) continue
       nextSlots[idx] = { ...slot, zlibBlob: null, isEncoding: true }
-      const groupKey = `${slot.fitMode}:${slot.bgHex}`
-      let matchGroup: { indices: number[]; file: File; fitMode: FitMode; bgHex: string } | undefined
+      const groupKey = `${slot.fitMode}:${slot.bgHex}:${slot.scalePct}:${slot.rotateDeg}`
+      let matchGroup:
+        | {
+            indices: number[]
+            file: File
+            fitMode: FitMode
+            bgHex: string
+            scalePct: number
+            rotateDeg: RotationDeg
+          }
+        | undefined
       for (const [candidateKey, g] of groups) {
         if (candidateKey.startsWith(`${groupKey}:`) && g.file === slot.file) {
           matchGroup = g
@@ -1075,12 +1299,14 @@ export default function App() {
           file: slot.file,
           fitMode: slot.fitMode,
           bgHex: slot.bgHex,
+          scalePct: slot.scalePct,
+          rotateDeg: slot.rotateDeg,
         })
       }
     }
     setStagedSlots(nextSlots)
     for (const g of groups.values()) {
-      void stageEncodeGroup(g.indices, g.file, g.fitMode, g.bgHex, nextScreen)
+      void stageEncodeGroup(g.indices, g.file, g.fitMode, g.bgHex, g.scalePct, g.rotateDeg, nextParsed)
     }
 
     appendLog('PROFILE', `Updated screen profile to ${safeW}x${safeH} ${draftFormat.toUpperCase()}`, {
@@ -1357,6 +1583,8 @@ export default function App() {
               stagedIndices={stagedReadyEntries.map((item) => item.index)}
               estimatedTotalBytes={estimatedTotalBytes}
               fitMode={activeFitMode}
+              scalePct={scaleInput}
+              rotateDeg={activeRotateDeg}
               bgHexInput={bgHexInput}
               bgHexError={bgHexError}
               previewTab={previewTab}
@@ -1367,6 +1595,10 @@ export default function App() {
               onActiveEntryChange={setFocusedEntryIndex}
               onPickCustomImage={handlePickCustomImage}
               onFitChange={handleFitChange}
+              onScaleInput={setScaleInput}
+              onScaleCommit={handleScaleCommit}
+              onRotateChange={handleRotateChange}
+              onOverlayDimensionChange={handleOverlayDimensionChange}
               onBgHexChange={handleBgHexChange}
               onPreviewTabChange={handlePreviewTabChange}
               onRevertSlots={handleRevertSlots}
@@ -1712,19 +1944,19 @@ export default function App() {
       </Dialog>
 
       <Dialog
-        open={Boolean(flashHelperFile)}
-        headline={`Built ${flashHelperFile ?? 'logo_custom.bin'}`}
-        subtitle="Ready to flash via fastboot (keep your stock backup safe)."
+        open={Boolean(flashHelper)}
+        headline={`Built ${flashHelper?.fileName ?? 'logo_custom.bin'}`}
+        subtitle="Flash via fastboot, Custom Recovery ZIP, or KSU / APatch / Magisk module (keep your stock backup safe)."
         closeButton
         onClose={() => {
-          setFlashHelperFile(null)
+          setFlashHelper(null)
           buildButtonRef.current?.focus()
         }}
         actions={
           <Button
             variant="filled"
             onClick={() => {
-              setFlashHelperFile(null)
+              setFlashHelper(null)
               buildButtonRef.current?.focus()
             }}
           >
@@ -1732,18 +1964,35 @@ export default function App() {
           </Button>
         }
       >
-        {flashHelperFile && (
+        {flashHelper && (
           <div className="flash-helper-body">
+            <div className="flash-cmd-card">
+              <div className="flash-cmd-header">
+                <span className="field-label">Flashable Package (.zip)</span>
+              </div>
+              <div className="flash-zip-actions">
+                <Button variant="tonal" shape="square" onClick={handleDownloadRecoveryZip}>
+                  Download Recovery .zip
+                </Button>
+                <Button variant="tonal" shape="square" onClick={handleDownloadKsuZip}>
+                  Download KSU / Magisk .zip
+                </Button>
+              </div>
+              <p className="file-meta-line" style={{ marginTop: 2 }}>
+                LK bootloader reads raw <span className="mono">logo</span> before Android mounts overlayfs, so the KSU/Magisk module flashes directly via <span className="mono">dd</span> and saves a stock backup to restore on module uninstall.
+              </p>
+            </div>
+
             {[
               {
                 key: 'ab',
                 title: 'A/B Partition Devices (logo_a + logo_b)',
-                cmd: `fastboot flash logo_a ${flashHelperFile}\nfastboot flash logo_b ${flashHelperFile}\nfastboot reboot`,
+                cmd: `fastboot flash logo_a ${flashHelper.fileName}\nfastboot flash logo_b ${flashHelper.fileName}\nfastboot reboot`,
               },
               {
                 key: 'aonly',
                 title: 'A-Only Partition Devices (logo)',
-                cmd: `fastboot flash logo ${flashHelperFile}\nfastboot reboot`,
+                cmd: `fastboot flash logo ${flashHelper.fileName}\nfastboot reboot`,
               },
             ].map((item) => (
               <div key={item.key} className="flash-cmd-card">

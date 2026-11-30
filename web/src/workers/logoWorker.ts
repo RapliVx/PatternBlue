@@ -1,8 +1,8 @@
 import { unzlibSync } from 'fflate'
 import {
-  decodeFullscreenEntryToRgba,
+  decodeEntryToRgba,
   encodeRgbaPixelsToTargetZlib,
-  type ScreenSpec,
+  type EncodeTargetSpec,
 } from '../lib/mtkLogo'
 
 type WorkerRequest =
@@ -16,14 +16,14 @@ type WorkerRequest =
       id: number
       index: number
       buffer: ArrayBuffer
-      screen: ScreenSpec
+      target: EncodeTargetSpec
       maxWidth: number
     }
   | {
       type: 'encodeZlib'
       id: number
       rgbaBuffer: ArrayBuffer
-      screen: ScreenSpec
+      target: EncodeTargetSpec
     }
 
 interface WorkerScope {
@@ -49,23 +49,23 @@ function getOffscreen(
 
 async function renderThumbInWorker(
   chunk: Uint8Array,
-  screen: ScreenSpec,
+  target: EncodeTargetSpec,
   maxWidth: number,
 ): Promise<{ buffer: ArrayBuffer; mimeType: string }> {
-  const rgba = decodeFullscreenEntryToRgba(chunk, screen)
-  fullCanvas = getOffscreen(fullCanvas, screen.width, screen.height)
+  const rgba = decodeEntryToRgba(chunk, target)
+  fullCanvas = getOffscreen(fullCanvas, target.width, target.height)
   const fullCtx = fullCanvas.getContext('2d')
   if (!fullCtx) throw new Error('Offscreen 2D context unavailable')
   const imagePixels =
     rgba.byteOffset === 0 && rgba.byteLength === rgba.buffer.byteLength
       ? new Uint8ClampedArray(rgba.buffer as ArrayBuffer)
       : new Uint8ClampedArray(rgba)
-  fullCtx.putImageData(new ImageData(imagePixels, screen.width, screen.height), 0, 0)
+  fullCtx.putImageData(new ImageData(imagePixels, target.width, target.height), 0, 0)
 
-  const targetW = Math.min(maxWidth, screen.width)
-  const targetH = Math.max(1, Math.round((targetW * screen.height) / screen.width))
+  const targetW = Math.min(maxWidth, target.width)
+  const targetH = Math.max(1, Math.round((targetW * target.height) / target.width))
   let outCanvas = fullCanvas
-  if (targetW < screen.width) {
+  if (targetW < target.width) {
     thumbCanvas = getOffscreen(thumbCanvas, targetW, targetH)
     const thumbCtx = thumbCanvas.getContext('2d')
     if (!thumbCtx) throw new Error('Offscreen thumb context unavailable')
@@ -107,7 +107,7 @@ workerSelf.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       }
       const rendered = await renderThumbInWorker(
         new Uint8Array(msg.buffer),
-        msg.screen,
+        msg.target,
         msg.maxWidth,
       )
       workerSelf.postMessage(
@@ -118,7 +118,7 @@ workerSelf.onmessage = async (event: MessageEvent<WorkerRequest>) => {
     }
 
     if (msg.type === 'encodeZlib') {
-      const zlibBlob = encodeRgbaPixelsToTargetZlib(new Uint8Array(msg.rgbaBuffer), msg.screen)
+      const zlibBlob = encodeRgbaPixelsToTargetZlib(new Uint8Array(msg.rgbaBuffer), msg.target)
       const outBuf = zlibBlob.buffer.slice(
         zlibBlob.byteOffset,
         zlibBlob.byteOffset + zlibBlob.byteLength,

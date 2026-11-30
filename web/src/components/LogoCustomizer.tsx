@@ -1,9 +1,10 @@
 import { memo, useEffect, useRef, useState, type CSSProperties } from 'react'
 import { createCarousel, type CarouselComponent, type CarouselSlide } from 'material/components/carousel'
-import { Button, ButtonGroup, ButtonGroupItem, TextField } from 'material/react'
+import { Button, ButtonGroup, ButtonGroupItem, Slider, TextField } from 'material/react'
 import {
   type FitMode,
   type LogoEntryMeta,
+  type RotationDeg,
   type ScreenSpec,
 } from '../lib/mtkLogo'
 import type { SlotReplacement } from '../App'
@@ -25,6 +26,8 @@ interface LogoCustomizerProps {
   stagedIndices: number[]
   estimatedTotalBytes: number
   fitMode: FitMode
+  scalePct: number
+  rotateDeg: RotationDeg
   bgHexInput: string
   bgHexError: string | null
   previewTab: PreviewTab
@@ -35,6 +38,10 @@ interface LogoCustomizerProps {
   onActiveEntryChange: (index: number) => void
   onPickCustomImage: (file: File) => void
   onFitChange: (fit: FitMode) => void
+  onScaleInput: (pct: number) => void
+  onScaleCommit: (pct: number) => void
+  onRotateChange: (deg: RotationDeg) => void
+  onOverlayDimensionChange: (index: number, width: number, height: number) => void
   onBgHexChange: (hex: string) => void
   onPreviewTabChange: (tab: PreviewTab) => void
   onRevertSlots: (indices: number[]) => void
@@ -58,9 +65,10 @@ function buildCarouselSlideNode(
   url: string | null,
   altText: string,
   fallbackText: string,
+  isOverlay = false,
 ): HTMLElement {
   const frame = document.createElement('div')
-  frame.className = 'md3-slide-screen'
+  frame.className = isOverlay ? 'md3-slide-screen is-overlay' : 'md3-slide-screen'
   if (url) {
     const img = document.createElement('img')
     img.className = 'md3-slide-img'
@@ -90,6 +98,8 @@ export const LogoCustomizer = memo(function LogoCustomizer({
   stagedIndices,
   estimatedTotalBytes,
   fitMode,
+  scalePct,
+  rotateDeg,
   bgHexInput,
   bgHexError,
   previewTab,
@@ -100,6 +110,10 @@ export const LogoCustomizer = memo(function LogoCustomizer({
   onActiveEntryChange,
   onPickCustomImage,
   onFitChange,
+  onScaleInput,
+  onScaleCommit,
+  onRotateChange,
+  onOverlayDimensionChange,
   onBgHexChange,
   onPreviewTabChange,
   onRevertSlots,
@@ -122,7 +136,14 @@ export const LogoCustomizer = memo(function LogoCustomizer({
     resolvedActiveIndex !== null ? carouselIndices.indexOf(resolvedActiveIndex) : -1
   const activeMeta = resolvedActiveIndex !== null ? entries[resolvedActiveIndex] : undefined
   const activeSlot = resolvedActiveIndex !== null ? stagedSlots[resolvedActiveIndex] : undefined
-  const hasFullscreen = entries.some((entry) => entry.isFullscreen)
+  const hasDecodable = entries.some((entry) => entry.isFullscreen || Boolean(entry.overlaySpec))
+  const activeTargetWidth = activeMeta?.isFullscreen
+    ? screen.width
+    : (activeMeta?.overlaySpec?.width ?? screen.width)
+  const activeTargetHeight = activeMeta?.isFullscreen
+    ? screen.height
+    : (activeMeta?.overlaySpec?.height ?? screen.height)
+  const isOverlayActive = Boolean(activeMeta && !activeMeta.isFullscreen && activeMeta.overlaySpec)
 
   const latestRef = useRef({
     carouselIndices,
@@ -163,7 +184,12 @@ export const LogoCustomizer = memo(function LogoCustomizer({
           : `Entry #${idxStr}`
     return {
       alt: altText,
-      content: buildCarouselSlideNode(displaySrc, altText, 'Rendering preview...'),
+      content: buildCarouselSlideNode(
+        displaySrc,
+        altText,
+        'Rendering preview...',
+        Boolean(meta && !meta.isFullscreen && meta.overlaySpec),
+      ),
     }
   }
 
@@ -300,7 +326,9 @@ export const LogoCustomizer = memo(function LogoCustomizer({
       <div className="panel-header-row">
         <div style={{ width: '100%' }}>
           <h2 id="editor-heading" className="panel-title">
-            Screen Editor & Preview ({screen.width}×{screen.height})
+            {isOverlayActive
+              ? `Overlay Editor (${activeTargetWidth}×${activeTargetHeight})`
+              : `Screen Editor & Preview (${screen.width}×${screen.height})`}
           </h2>
           <div className="profile-trigger-row">
             <div className="file-meta-line">
@@ -560,6 +588,37 @@ export const LogoCustomizer = memo(function LogoCustomizer({
             </div>
           </div>
 
+          {activeMeta?.overlaySpec && activeMeta.overlaySpec.candidates.length > 1 && (
+            <div className="connected-card field-group">
+              <div className="field-header-row">
+                <span className="field-label">Overlay Geometry (Exact Raw Factor Pairs)</span>
+                <span className="mono field-value-pill">
+                  {activeMeta.overlaySpec.width}×{activeMeta.overlaySpec.height} px
+                </span>
+              </div>
+              <div className="overlay-dim-chips">
+                {activeMeta.overlaySpec.candidates.slice(0, 6).map((cand) => {
+                  const isCurrent =
+                    cand.width === activeMeta.overlaySpec?.width &&
+                    cand.height === activeMeta.overlaySpec?.height
+                  return (
+                    <button
+                      key={`${cand.width}x${cand.height}`}
+                      ref={rippleRef}
+                      type="button"
+                      className={`preset-btn mono ${isCurrent ? 'active' : ''}`}
+                      onClick={() =>
+                        onOverlayDimensionChange(activeMeta.index, cand.width, cand.height)
+                      }
+                    >
+                      {cand.width}×{cand.height}
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+
           <div className="connected-card field-group">
             <span className="field-label">2. Aspect Fit Mode</span>
             <ButtonGroup
@@ -582,9 +641,74 @@ export const LogoCustomizer = memo(function LogoCustomizer({
             </ButtonGroup>
           </div>
 
+          <div className="connected-card field-group">
+            <div className="field-header-row">
+              <span className="field-label">3. Scale / Padding &amp; Rotation</span>
+              <div className="field-header-right">
+                <span className="mono field-value-pill">
+                  {scalePct}% · {rotateDeg}°
+                </span>
+                {(scalePct !== 100 || rotateDeg !== 0) && (
+                  <button
+                    ref={rippleRef}
+                    type="button"
+                    className="preset-btn"
+                    onClick={() => {
+                      onScaleCommit(100)
+                      onRotateChange(0)
+                    }}
+                  >
+                    Reset
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="slider-wrap">
+              <Slider
+                min={25}
+                max={150}
+                step={5}
+                value={scalePct}
+                showValue
+                aria-label="Image scale and padding percentage"
+                onInput={(event) => {
+                  const val = event.detail?.value
+                  if (typeof val === 'number') onScaleInput(val)
+                }}
+                onChange={(event) => {
+                  const val = event.detail?.value
+                  if (typeof val === 'number') onScaleCommit(val)
+                }}
+              />
+            </div>
+
+            <ButtonGroup
+              kind="connected"
+              selection="single"
+              required
+              variant="tonal"
+              shape="round"
+              className="connected-group-tight"
+              aria-label="Clockwise image rotation"
+              value={String(rotateDeg)}
+              onChange={(event) => {
+                const next = Number(event.detail?.value)
+                if (next === 0 || next === 90 || next === 180 || next === 270) {
+                  onRotateChange(next)
+                }
+              }}
+            >
+              <ButtonGroupItem value="0" label="0°" />
+              <ButtonGroupItem value="90" label="90°" />
+              <ButtonGroupItem value="180" label="180°" />
+              <ButtonGroupItem value="270" label="270°" />
+            </ButtonGroup>
+          </div>
+
           <div className="connected-card field-group field-group-spacious">
             <label htmlFor="bg-hex-input" className="field-label">
-              3. Canvas Background Color (6-Digit Hex)
+              4. Canvas Background Color (6-Digit Hex)
             </label>
             <ButtonGroup
               kind="connected"
@@ -682,7 +806,7 @@ export const LogoCustomizer = memo(function LogoCustomizer({
             variant="tonal"
             shape="round"
             className="full-width-control"
-            disabled={!hasFullscreen}
+            disabled={!hasDecodable}
             onClick={onExportZip}
           >
             Export All Screens (.zip PNG)

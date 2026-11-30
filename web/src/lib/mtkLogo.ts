@@ -6,6 +6,24 @@ export const MAX_LOGO_PAYLOAD_BYTES = 0x1000000 // Standard 16 MiB lk load_logo(
 
 export type FitMode = 'contain' | 'cover' | 'stretch'
 export type PixelFormat = 'bgra32' | 'rgb565'
+export type RotationDeg = 0 | 90 | 180 | 270
+
+export interface OverlayDimension {
+  width: number
+  height: number
+}
+
+export interface OverlaySpec {
+  width: number
+  height: number
+  candidates: OverlayDimension[]
+}
+
+export interface EncodeTargetSpec {
+  width: number
+  height: number
+  pixelFormat: PixelFormat
+}
 
 export interface ScreenPreset {
   width: number
@@ -77,6 +95,7 @@ export interface LogoEntryMeta {
   isFullscreen: boolean
   matchesPrimaryBoot: boolean
   label: string
+  overlaySpec: OverlaySpec | null
 }
 
 export interface ParsedLogo {
@@ -173,6 +192,84 @@ export function detectScreenSpec(rawSizes: number[]): ScreenSpec {
   return makeScreenSpec(1080, 2436, 'bgra32', 'custom')
 }
 
+/** Infers likely width x height pairs for a non-fullscreen entry from exact raw pixel divisors. */
+export function inferOverlaySpec(
+  rawSize: number,
+  pixelFormat: PixelFormat,
+  screen: ScreenSpec,
+): OverlaySpec | null {
+  const bpp = bytesPerPixel(pixelFormat)
+  if (rawSize <= 0 || rawSize % bpp !== 0) return null
+  const pixels = rawSize / bpp
+  if (pixels < 64) return null
+
+  const maxW = Math.max(screen.width, screen.height)
+  const maxH = Math.max(screen.width, screen.height)
+  const rawPairs: Array<{ width: number; height: number; score: number }> = []
+
+  const sqrtPx = Math.floor(Math.sqrt(pixels))
+  for (let d = 8; d <= sqrtPx; d += 1) {
+    if (pixels % d !== 0) continue
+    const other = pixels / d
+    const orientations: OverlayDimension[] =
+      d === other
+        ? [{ width: d, height: other }]
+        : [
+            { width: d, height: other },
+            { width: other, height: d },
+          ]
+
+    for (const pair of orientations) {
+      if (pair.width > maxW || pair.height > maxH) continue
+      const ratio = pair.width / pair.height
+      const extreme = Math.max(ratio, 1 / ratio)
+      if (extreme > 10) continue
+
+      let score = 0
+      if (pair.width <= screen.width && pair.height <= screen.height) score += 25
+      if (pair.width % 8 === 0 && pair.height % 8 === 0) score += 28
+      else if (pair.width % 4 === 0 && pair.height % 4 === 0) score += 16
+      else if (pair.width % 2 === 0 && pair.height % 2 === 0) score += 6
+
+      if (pair.width % 10 === 0 || pair.height % 10 === 0) score += 10
+      if (screen.width % pair.width === 0 && pair.width >= 36) score += 14
+      if (ratio >= 0.45 && ratio <= 1.25) {
+        score += 14
+      } else if (pair.height <= 180 && ratio > 1.25 && ratio <= 5.5) {
+        score += 12
+      } else if (extreme > 5.5) {
+        score -= 22
+      }
+
+      rawPairs.push({ width: pair.width, height: pair.height, score })
+    }
+  }
+
+  if (rawPairs.length === 0) return null
+  rawPairs.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score
+    const distA = Math.abs(a.width / a.height - 0.75)
+    const distB = Math.abs(b.width / b.height - 0.75)
+    return distA - distB
+  })
+
+  const seen = new Set<string>()
+  const candidates: OverlayDimension[] = []
+  for (const item of rawPairs) {
+    const key = `${item.width}x${item.height}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    candidates.push({ width: item.width, height: item.height })
+    if (candidates.length >= 12) break
+  }
+
+  return {
+    width: candidates[0].width,
+    height: candidates[0].height,
+    candidates,
+  }
+}
+
 function buildEntryClassification(
   entries: Uint8Array[],
   offsets: Uint32Array | number[],
@@ -213,6 +310,7 @@ function buildEntryClassification(
   const meta: LogoEntryMeta[] = entries.map((chunk, i) => {
     const rawSize = rawSizes[i]
     const isFullscreen = fullscreenFlags[i]
+    const overlaySpec = isFullscreen ? null : inferOverlaySpec(rawSize, screen.pixelFormat, screen)
     const matchesPrimaryBoot = Boolean(
       isFullscreen && primaryBootBlob && (i === 0 || bytesEqual(chunk, primaryBootBlob)),
     )
@@ -232,6 +330,8 @@ function buildEntryClassification(
       label = count >= 60 ? 'Fastboot / Final Screen' : 'Final Fullscreen Frame'
     } else if (isFullscreen) {
       label = `Fullscreen Frame #${String(i).padStart(2, '0')}`
+    } else if (overlaySpec) {
+      label = `Overlay (${overlaySpec.width}x${overlaySpec.height})`
     } else {
       label = 'Small Overlay'
     }
@@ -244,6 +344,7 @@ function buildEntryClassification(
       isFullscreen,
       matchesPrimaryBoot,
       label,
+      overlaySpec,
     }
   })
 
@@ -252,6 +353,43 @@ function buildEntryClassification(
     bootTargets,
     keyIndices: Array.from(keySet).sort((a, b) => a - b),
     lastFullscreenIndex,
+  }
+}
+
+/** Updates the active overlay width x height dimension for a non-fullscreen entry. */
+export function setEntryOverlayDimension(
+  parsed: ParsedLogo,
+  entryIndex: number,
+  width: number,
+  height: number,
+): ParsedLogo {
+  const existing = parsed.meta[entryIndex]
+  if (!existing || existing.isFullscreen || !existing.overlaySpec) return parsed
+  const expectedBytes = width * height * bytesPerPixel(parsed.screen.pixelFormat)
+  if (expectedBytes !== existing.rawSize) return parsed
+
+  const hasCand = existing.overlaySpec.candidates.some((c) => c.width === width && c.height === height)
+  const nextCandidates = hasCand
+    ? existing.overlaySpec.candidates
+    : [{ width, height }, ...existing.overlaySpec.candidates]
+
+  const nextMeta = parsed.meta.map((item) =>
+    item.index === entryIndex
+      ? {
+          ...item,
+          label: `Overlay (${width}x${height})`,
+          overlaySpec: {
+            width,
+            height,
+            candidates: nextCandidates,
+          },
+        }
+      : item,
+  )
+
+  return {
+    ...parsed,
+    meta: nextMeta,
   }
 }
 
@@ -281,19 +419,28 @@ export function computeFitRect(
   dstW: number,
   dstH: number,
   fit: FitMode,
+  scalePct = 100,
 ): FitRect {
   if (srcW <= 0 || srcH <= 0) {
     throw new Error('Source image has invalid dimensions.')
   }
+  const scaleFactor = Math.max(0.1, Math.min(3, scalePct / 100))
   if (fit === 'stretch') {
-    return { dx: 0, dy: 0, dw: dstW, dh: dstH }
+    const dw = Math.max(1, Math.round(dstW * scaleFactor))
+    const dh = Math.max(1, Math.round(dstH * scaleFactor))
+    return {
+      dx: Math.floor((dstW - dw) / 2),
+      dy: Math.floor((dstH - dh) / 2),
+      dw,
+      dh,
+    }
   }
-  const scale =
+  const baseScale =
     fit === 'contain'
       ? Math.min(dstW / srcW, dstH / srcH)
       : Math.max(dstW / srcW, dstH / srcH)
-  const dw = Math.round(srcW * scale)
-  const dh = Math.round(srcH * scale)
+  const dw = Math.max(1, Math.round(srcW * baseScale * scaleFactor))
+  const dh = Math.max(1, Math.round(srcH * baseScale * scaleFactor))
   return {
     dx: Math.floor((dstW - dw) / 2),
     dy: Math.floor((dstH - dh) / 2),
@@ -580,33 +727,41 @@ export async function parseLogoBin(
 
 export function encodeRgbaPixelsToTargetZlib(
   rgbaPixels: Uint8Array | Uint8ClampedArray,
-  screen: ScreenSpec,
+  target: EncodeTargetSpec,
 ): Uint8Array {
-  const expectedRgba = screen.width * screen.height * 4
+  const expectedRgba = target.width * target.height * 4
   if (rgbaPixels.length !== expectedRgba) {
     throw new Error(
-      `Pixel buffer must be ${expectedRgba} bytes (${screen.width}x${screen.height} RGBA).`,
+      `Pixel buffer must be ${expectedRgba} bytes (${target.width}x${target.height} RGBA).`,
     )
   }
   const encodedRaw =
-    screen.pixelFormat === 'rgb565' ? rgbaToRgb565(rgbaPixels) : swapRgbaBgra(rgbaPixels)
+    target.pixelFormat === 'rgb565' ? rgbaToRgb565(rgbaPixels) : swapRgbaBgra(rgbaPixels)
   return zlibSync(encodedRaw, { level: 9 })
+}
+
+export function decodeEntryToRgba(
+  entryBlob: Uint8Array,
+  target: EncodeTargetSpec,
+): Uint8ClampedArray {
+  const raw = unzlibSync(entryBlob)
+  const expectedBytes = target.width * target.height * bytesPerPixel(target.pixelFormat)
+  if (raw.length !== expectedBytes) {
+    throw new Error(
+      `Entry size (${raw.length} bytes) does not match ${target.width}x${target.height} ${target.pixelFormat.toUpperCase()} (${expectedBytes} bytes).`,
+    )
+  }
+  if (target.pixelFormat === 'rgb565') {
+    return rgb565ToRgba(raw)
+  }
+  return new Uint8ClampedArray(swapRgbaBgra(raw).buffer)
 }
 
 export function decodeFullscreenEntryToRgba(
   entryBlob: Uint8Array,
   screen: ScreenSpec,
 ): Uint8ClampedArray {
-  const raw = unzlibSync(entryBlob)
-  if (raw.length !== screen.rawBytes) {
-    throw new Error(
-      `Entry size (${raw.length} bytes) does not match ${screen.width}x${screen.height} ${screen.pixelFormat.toUpperCase()} (${screen.rawBytes} bytes).`,
-    )
-  }
-  if (screen.pixelFormat === 'rgb565') {
-    return rgb565ToRgba(raw)
-  }
-  return new Uint8ClampedArray(swapRgbaBgra(raw).buffer)
+  return decodeEntryToRgba(entryBlob, screen)
 }
 
 let sharedFullCanvas: HTMLCanvasElement | null = null
@@ -652,12 +807,12 @@ function canvasToImageBlob(
 
 export async function renderEntryToPngBlob(
   entryBlob: Uint8Array,
-  screen: ScreenSpec,
-  maxPreviewWidth = screen.width,
+  target: EncodeTargetSpec,
+  maxPreviewWidth = target.width,
   mimeType: 'image/png' | 'image/webp' = 'image/png',
 ): Promise<Blob> {
-  const rgba = decodeFullscreenEntryToRgba(entryBlob, screen)
-  sharedFullCanvas = getReusableCanvas(sharedFullCanvas, screen.width, screen.height)
+  const rgba = decodeEntryToRgba(entryBlob, target)
+  sharedFullCanvas = getReusableCanvas(sharedFullCanvas, target.width, target.height)
   const fullCtx = sharedFullCanvas.getContext('2d')
   if (!fullCtx) {
     throw new Error('Browser 2D canvas context is unavailable.')
@@ -666,13 +821,13 @@ export async function renderEntryToPngBlob(
     rgba.byteOffset === 0 && rgba.byteLength === rgba.buffer.byteLength
       ? new Uint8ClampedArray(rgba.buffer as ArrayBuffer)
       : new Uint8ClampedArray(rgba)
-  fullCtx.putImageData(new ImageData(imagePixels, screen.width, screen.height), 0, 0)
+  fullCtx.putImageData(new ImageData(imagePixels, target.width, target.height), 0, 0)
 
-  if (maxPreviewWidth >= screen.width) {
+  if (maxPreviewWidth >= target.width) {
     return canvasToImageBlob(sharedFullCanvas, mimeType)
   }
 
-  const targetHeight = Math.max(1, Math.round((maxPreviewWidth * screen.height) / screen.width))
+  const targetHeight = Math.max(1, Math.round((maxPreviewWidth * target.height) / target.width))
   sharedThumbCanvas = getReusableCanvas(sharedThumbCanvas, maxPreviewWidth, targetHeight)
   const thumbCtx = sharedThumbCanvas.getContext('2d')
   if (!thumbCtx) {
@@ -696,34 +851,48 @@ export interface CustomPreviewStageResult {
 /** Quickly renders the custom replacement image for instant UI preview before worker zlib compression. */
 export async function renderCustomPreviewStage(
   file: File,
-  screen: ScreenSpec,
+  target: EncodeTargetSpec,
   fit: FitMode,
   bgHex: string,
+  scalePct = 100,
+  rotateDeg: RotationDeg = 0,
 ): Promise<CustomPreviewStageResult> {
   const normalizedHex = normalizeHexColor(bgHex)
   const bitmap = await createImageBitmap(file)
   try {
-    sharedCustomCanvas = getReusableCanvas(sharedCustomCanvas, screen.width, screen.height)
+    sharedCustomCanvas = getReusableCanvas(sharedCustomCanvas, target.width, target.height)
     const ctx = sharedCustomCanvas.getContext('2d', { willReadFrequently: true })
     if (!ctx) {
       throw new Error('Browser 2D canvas context is unavailable.')
     }
 
     ctx.fillStyle = normalizedHex
-    ctx.fillRect(0, 0, screen.width, screen.height)
+    ctx.fillRect(0, 0, target.width, target.height)
     ctx.imageSmoothingEnabled = true
     ctx.imageSmoothingQuality = 'high'
 
-    const rect = computeFitRect(bitmap.width, bitmap.height, screen.width, screen.height, fit)
-    ctx.drawImage(bitmap, rect.dx, rect.dy, rect.dw, rect.dh)
+    const swapAxes = rotateDeg === 90 || rotateDeg === 270
+    const orientedW = swapAxes ? bitmap.height : bitmap.width
+    const orientedH = swapAxes ? bitmap.width : bitmap.height
+    const rect = computeFitRect(orientedW, orientedH, target.width, target.height, fit, scalePct)
 
-    const imgData = ctx.getImageData(0, 0, screen.width, screen.height)
+    ctx.save()
+    ctx.translate(rect.dx + rect.dw / 2, rect.dy + rect.dh / 2)
+    if (rotateDeg !== 0) {
+      ctx.rotate((rotateDeg * Math.PI) / 180)
+    }
+    const drawW = swapAxes ? rect.dh : rect.dw
+    const drawH = swapAxes ? rect.dw : rect.dh
+    ctx.drawImage(bitmap, -drawW / 2, -drawH / 2, drawW, drawH)
+    ctx.restore()
+
+    const imgData = ctx.getImageData(0, 0, target.width, target.height)
     const previewBlob = await canvasToImageBlob(sharedCustomCanvas, 'image/webp')
     return {
       rgba: imgData.data,
       previewBlob,
-      sourceWidth: bitmap.width,
-      sourceHeight: bitmap.height,
+      sourceWidth: orientedW,
+      sourceHeight: orientedH,
       rect,
       normalizedHex,
     }
@@ -743,12 +912,14 @@ export interface EncodedImageResult {
 
 export async function encodeImageFileToTargetZlib(
   file: File,
-  screen: ScreenSpec,
+  target: EncodeTargetSpec,
   fit: FitMode,
   bgHex: string,
+  scalePct = 100,
+  rotateDeg: RotationDeg = 0,
 ): Promise<EncodedImageResult> {
-  const rendered = await renderCustomPreviewStage(file, screen, fit, bgHex)
-  const zlibBlob = encodeRgbaPixelsToTargetZlib(rendered.rgba, screen)
+  const rendered = await renderCustomPreviewStage(file, target, fit, bgHex, scalePct, rotateDeg)
+  const zlibBlob = encodeRgbaPixelsToTargetZlib(rendered.rgba, target)
   return {
     zlibBlob,
     previewBlob: rendered.previewBlob,
@@ -769,9 +940,15 @@ export function repackLogoBin(
     const rep = replacements.get(idx)
     if (!rep) return blob
     const meta = parsed.meta[idx]
-    if (!meta || !meta.isFullscreen) {
+    if (!meta || (!meta.isFullscreen && !meta.overlaySpec)) {
       throw new Error(
-        `Entry #${idx} (${meta?.rawSize ?? 0} bytes) does not match the active ${parsed.screen.width}x${parsed.screen.height} screen size.`,
+        `Entry #${idx} (${meta?.rawSize ?? 0} bytes) does not have a supported pixel geometry.`,
+      )
+    }
+    const decodedLen = unzlibSync(rep).length
+    if (decodedLen !== meta.rawSize) {
+      throw new Error(
+        `Replacement for entry #${idx} decodes to ${decodedLen} bytes, expected ${meta.rawSize} bytes.`,
       )
     }
     return rep
@@ -824,14 +1001,24 @@ export async function exportEntriesAsZipBlob(
   const files: Record<string, Uint8Array> = {}
   for (const idx of indices) {
     const meta = parsed.meta[idx]
-    if (!meta || !meta.isFullscreen) continue
-    const pngBlob = await renderEntryToPngBlob(parsed.entries[idx], parsed.screen, parsed.screen.width)
+    if (!meta) continue
+    const target: EncodeTargetSpec | null = meta.isFullscreen
+      ? parsed.screen
+      : meta.overlaySpec
+        ? {
+            width: meta.overlaySpec.width,
+            height: meta.overlaySpec.height,
+            pixelFormat: parsed.screen.pixelFormat,
+          }
+        : null
+    if (!target) continue
+    const pngBlob = await renderEntryToPngBlob(parsed.entries[idx], target, target.width)
     const pngBytes = new Uint8Array(await pngBlob.arrayBuffer())
     const key = `idx_${String(idx).padStart(2, '0')}.png`
     files[key] = pngBytes
   }
   if (Object.keys(files).length === 0) {
-    throw new Error('No fullscreen entries selected to export.')
+    throw new Error('No decodable image entries selected to export.')
   }
   const zipped = zipSync(files, { level: 0 })
   return new Blob([new Uint8Array(zipped)], { type: 'application/zip' })
@@ -887,6 +1074,28 @@ function makeSampleFrameZlib(width: number, height: number, kind: 'boot' | 'batt
   return zlibSync(buf, { level: 6 })
 }
 
+function makeSampleOverlayZlib(kind: 'bolt' | 'banner'): Uint8Array {
+  if (kind === 'bolt') {
+    const w = 160
+    const h = 240
+    const buf = new Uint8Array(w * h * 4)
+    fillRectBgra(buf, w, 0, 0, w, h, 14, 24, 22)
+    fillRectBgra(buf, w, 24, 24, 112, 192, 20, 62, 58)
+    fillRectBgra(buf, w, 58, 50, 44, 62, 127, 213, 201)
+    fillRectBgra(buf, w, 46, 110, 68, 22, 245, 250, 251)
+    fillRectBgra(buf, w, 58, 132, 44, 58, 15, 118, 110)
+    return zlibSync(buf, { level: 6 })
+  }
+  const w = 360
+  const h = 80
+  const buf = new Uint8Array(w * h * 4)
+  fillRectBgra(buf, w, 0, 0, w, h, 11, 20, 19)
+  fillRectBgra(buf, w, 12, 14, 336, 52, 26, 56, 52)
+  fillRectBgra(buf, w, 20, 22, 210, 36, 15, 118, 110)
+  fillRectBgra(buf, w, 236, 22, 104, 36, 127, 213, 201)
+  return zlibSync(buf, { level: 6 })
+}
+
 /** Generates an in-memory 720x1600 BGRA32 synthetic MediaTek logo.bin for instant demo testing. */
 export function buildSampleLogoFile(): File {
   const width = 720
@@ -894,7 +1103,9 @@ export function buildSampleLogoFile(): File {
   const bootBlob = makeSampleFrameZlib(width, height, 'boot')
   const battBlob = makeSampleFrameZlib(width, height, 'battery')
   const fastBlob = makeSampleFrameZlib(width, height, 'fastboot')
-  const blobs = [bootBlob, bootBlob, battBlob, fastBlob]
+  const boltOverlay = makeSampleOverlayZlib('bolt')
+  const bannerOverlay = makeSampleOverlayZlib('banner')
+  const blobs = [bootBlob, bootBlob, battBlob, fastBlob, boltOverlay, bannerOverlay]
 
   const count = blobs.length
   const tableSize = 8 + count * 4

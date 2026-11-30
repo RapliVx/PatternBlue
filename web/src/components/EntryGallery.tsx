@@ -240,6 +240,7 @@ export const EntryGallery = memo(function EntryGallery({
       ) : (
         <div ref={gridRef} className="entry-grid" style={aspectStyle}>
           {visibleEntries.map((entry, idx) => {
+            const isDecodable = entry.isFullscreen || Boolean(entry.overlaySpec)
             const isSelected = selectedIndices.includes(entry.index)
             const staged = stagedSlots[entry.index]
             const isStaged = Boolean(staged)
@@ -258,6 +259,13 @@ export const EntryGallery = memo(function EntryGallery({
                     ? 'pos-end'
                     : 'pos-mid'
 
+            const cardWidth = entry.isFullscreen
+              ? screen.width
+              : (entry.overlaySpec?.width ?? screen.width)
+            const cardHeight = entry.isFullscreen
+              ? screen.height
+              : (entry.overlaySpec?.height ?? screen.height)
+
             return (
               <article
                 key={entry.index}
@@ -267,12 +275,14 @@ export const EntryGallery = memo(function EntryGallery({
                   ref={rippleRef}
                   type="button"
                   className="entry-select-btn"
-                  disabled={!entry.isFullscreen}
+                  disabled={!isDecodable}
                   aria-pressed={isSelected}
                   aria-label={
                     entry.isFullscreen
                       ? `${bulkEditMode ? 'Toggle' : 'Select'} entry #${idxStr} (${entry.label})${isStaged ? ', edited' : ''}`
-                      : `Entry #${idxStr} (${entry.label}, ${entry.rawSize} bytes raw), does not match active ${screen.width} by ${screen.height} screen`
+                      : entry.overlaySpec
+                        ? `${bulkEditMode ? 'Toggle' : 'Select'} small overlay #${idxStr} (${entry.overlaySpec.width} by ${entry.overlaySpec.height})${isStaged ? ', edited' : ''}`
+                        : `Entry #${idxStr} (${entry.label}, ${entry.rawSize} bytes raw), could not infer pixel dimensions`
                   }
                   onClick={() => onSelectCard(entry.index)}
                 >
@@ -280,7 +290,7 @@ export const EntryGallery = memo(function EntryGallery({
                     <span className="entry-idx-tag mono">
                       #{idxStr} · {hexOffset}
                     </span>
-                    {entry.isFullscreen && (
+                    {isDecodable && (
                       <span className="entry-top-actions">
                         {isStaged && <span className="entry-edited-badge">Edited</span>}
                         <span className="entry-check-pill" aria-hidden="true">
@@ -290,14 +300,14 @@ export const EntryGallery = memo(function EntryGallery({
                     )}
                   </div>
 
-                  <div className="entry-thumb-box">
-                    {entry.isFullscreen ? (
+                  <div className={`entry-thumb-box ${!entry.isFullscreen && entry.overlaySpec ? 'is-overlay' : ''}`}>
+                    {isDecodable ? (
                       thumbUrl ? (
                         <img
                           src={thumbUrl}
                           alt={`Preview of entry #${idxStr}: ${entry.label}`}
                           width={270}
-                          height={Math.max(1, Math.round((270 * screen.height) / screen.width))}
+                          height={Math.max(1, Math.round((270 * cardHeight) / cardWidth))}
                           decoding="async"
                         />
                       ) : (
@@ -305,7 +315,7 @@ export const EntryGallery = memo(function EntryGallery({
                       )
                     ) : (
                       <span className="overlay-placeholder mono">
-                        Overlay
+                        Raw Table
                         <br />
                         {entry.rawSize.toLocaleString()} B
                       </span>
@@ -318,12 +328,14 @@ export const EntryGallery = memo(function EntryGallery({
                       ? staged.zlibBlob
                         ? `zlib ${staged.zlibBlob.length.toLocaleString()} B`
                         : 'Encoding...'
-                      : `zlib ${entry.zsize.toLocaleString()} B`}
+                      : entry.overlaySpec
+                        ? `${entry.overlaySpec.width}×${entry.overlaySpec.height} · zlib ${entry.zsize.toLocaleString()} B`
+                        : `zlib ${entry.zsize.toLocaleString()} B`}
                     {!staged && entry.matchesPrimaryBoot && entry.index !== 0 ? ' · Matches #00' : ''}
                   </div>
                 </button>
 
-                {entry.isFullscreen && (
+                {isDecodable && (
                   <div className="entry-card-footer">
                     <button
                       ref={rippleRef}
