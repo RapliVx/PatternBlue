@@ -981,7 +981,9 @@ html[data-theme='dark'] {
   width: 100%;
   min-width: 0;
   display: flex;
-  justify-content: center;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
   overflow: hidden;
 }
 
@@ -1466,6 +1468,108 @@ html[data-theme='dark'] {
 
 .phone-bezel.landscape .phone-screen {
   border-radius: 14px;
+}
+
+.compare-subbar {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.swipe-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 100%;
+}
+
+.phone-bezel-swipe {
+  width: min(230px, 100%);
+}
+
+.phone-bezel-swipe.landscape {
+  width: min(330px, 100%);
+}
+
+.swipe-screen {
+  position: relative;
+  touch-action: none;
+  user-select: none;
+  cursor: ew-resize;
+}
+
+.swipe-screen:focus-visible {
+  outline: 2px solid var(--mtrl-sys-color-primary);
+  outline-offset: 2px;
+}
+
+.swipe-layer {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background-color: #000000;
+}
+
+.swipe-layer img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  pointer-events: none;
+  -webkit-user-drag: none;
+}
+
+.swipe-tag {
+  position: absolute;
+  top: 10px;
+  padding: 2px 7px;
+  border-radius: 9999px;
+  font-size: 0.65rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  background-color: rgba(16, 22, 21, 0.85);
+  color: #e2eae7;
+  border: 1px solid rgba(137, 147, 145, 0.45);
+  pointer-events: none;
+  z-index: 3;
+}
+
+.swipe-tag-before {
+  left: 8px;
+}
+
+.swipe-tag-after {
+  right: 8px;
+}
+
+.swipe-divider {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  transform: translateX(-1px);
+  background-color: var(--mtrl-sys-color-primary);
+  pointer-events: none;
+  z-index: 4;
+}
+
+.swipe-handle {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: 30px;
+  height: 30px;
+  border-radius: 9999px;
+  background-color: var(--mtrl-sys-color-primary);
+  color: var(--mtrl-sys-color-on-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.45);
 }
 
 .phone-bezel-compare {

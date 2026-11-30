@@ -41,7 +41,7 @@ import {
   type PixelFormat,
   type RotationDeg,
 } from './lib/mtkLogo'
-import { buildKsuMagiskModuleZip, buildRecoveryFlashableZip } from './lib/flashableZip'
+import { buildKsuMagiskModuleZip, buildRecoveryFlashableZip, type AbSlotMode } from './lib/flashableZip'
 import {
   deleteDeviceBookmark,
   loadDeviceBookmarks,
@@ -146,6 +146,7 @@ export default function App() {
   const [bookmarkName, setBookmarkName] = useState<string>('')
   const [deviceBookmarks, setDeviceBookmarks] = useState<DeviceBookmark[]>(() => loadDeviceBookmarks())
   const [flashHelper, setFlashHelper] = useState<FlashHelperData | null>(null)
+  const [abSlotMode, setAbSlotMode] = useState<AbSlotMode>('active')
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null)
 
@@ -1206,6 +1207,7 @@ export default function App() {
       sourceFileName: flashHelper.fileName,
       screenLabel: flashHelper.screenLabel,
       hasMtkHeader: flashHelper.hasMtkHeader,
+      slotMode: abSlotMode,
     })
     triggerDownloadBlob(blob, zipName)
     setToastMsg(`Downloading ${zipName} (Custom Recovery).`)
@@ -1219,6 +1221,7 @@ export default function App() {
       sourceFileName: flashHelper.fileName,
       screenLabel: flashHelper.screenLabel,
       hasMtkHeader: flashHelper.hasMtkHeader,
+      slotMode: abSlotMode,
     })
     triggerDownloadBlob(blob, zipName)
     setToastMsg(`Downloading ${zipName} (KSU / APatch / Magisk).`)
@@ -1969,7 +1972,26 @@ export default function App() {
             <div className="flash-cmd-card">
               <div className="flash-cmd-header">
                 <span className="field-label">Flashable Package (.zip)</span>
+                <span className="mono field-value-pill">A/B Auto-Detect</span>
               </div>
+              <ButtonGroup
+                size="xs"
+                kind="connected"
+                selection="single"
+                required
+                variant="tonal"
+                shape="round"
+                className="connected-group-tight"
+                aria-label="A/B slot flashing scope"
+                value={abSlotMode}
+                onChange={(event) => {
+                  const next = event.detail?.value
+                  if (next === 'active' || next === 'both') setAbSlotMode(next)
+                }}
+              >
+                <ButtonGroupItem value="active" label="Active Slot Only (_a or _b)" />
+                <ButtonGroupItem value="both" label="Both A + B Slots" />
+              </ButtonGroup>
               <div className="flash-zip-actions">
                 <Button variant="tonal" shape="square" onClick={handleDownloadRecoveryZip}>
                   Download Recovery .zip
@@ -1979,15 +2001,15 @@ export default function App() {
                 </Button>
               </div>
               <p className="file-meta-line" style={{ marginTop: 2 }}>
-                LK bootloader reads raw <span className="mono">logo</span> before Android mounts overlayfs, so the KSU/Magisk module flashes directly via <span className="mono">dd</span> and saves a stock backup to restore on module uninstall.
+                Scripts detect <span className="mono">ro.boot.slot_suffix</span>, kernel cmdline, and <span className="mono">bootctl</span> automatically ({abSlotMode === 'active' ? 'flashes detected active slot only' : 'flashes active slot first, then mirrors inactive slot'}). KSU/Magisk flashes raw block via <span className="mono">dd</span> and saves stock backup for uninstall restore.
               </p>
             </div>
 
             {[
               {
                 key: 'ab',
-                title: 'A/B Partition Devices (logo_a + logo_b)',
-                cmd: `fastboot flash logo_a ${flashHelper.fileName}\nfastboot flash logo_b ${flashHelper.fileName}\nfastboot reboot`,
+                title: 'A/B Partition Devices (Active Slot Check + Flash)',
+                cmd: `fastboot getvar current-slot\nfastboot flash logo_a ${flashHelper.fileName}\nfastboot flash logo_b ${flashHelper.fileName}\nfastboot reboot`,
               },
               {
                 key: 'aonly',

@@ -294,6 +294,19 @@ export const LogoCustomizer = memo(function LogoCustomizer({
     pos: resolvedPosition,
   })
   const [compareAnimClass, setCompareAnimClass] = useState<string>('compare-enter')
+  const [compareMode, setCompareMode] = useState<'swipe' | 'side'>('swipe')
+  const [splitPct, setSplitPct] = useState<number>(50)
+  const swipeStageRef = useRef<HTMLDivElement | null>(null)
+  const swipeDraggingRef = useRef<boolean>(false)
+
+  const updateSplitFromClientX = (clientX: number) => {
+    const el = swipeStageRef.current
+    if (!el) return
+    const rect = el.getBoundingClientRect()
+    if (rect.width <= 0) return
+    const pct = Math.round(((clientX - rect.left) / rect.width) * 100)
+    setSplitPct(Math.max(0, Math.min(100, pct)))
+  }
 
   useEffect(() => {
     const prev = prevCompareRef.current
@@ -383,38 +396,147 @@ export const LogoCustomizer = memo(function LogoCustomizer({
           <div key="active-stage" style={{ display: 'contents' }}>
             {previewTab === 'compare' ? (
               <div key="compare-stage" className="compare-stage-wrap">
-                <div
-                  key={`compare-pair-${resolvedActiveIndex}`}
-                  className={`phone-bezel-compare ${compareAnimClass}`}
-                >
-                  <div className="compare-pane compare-pane-before">
-                    <div className={`phone-bezel ${isLandscape ? 'landscape' : ''}`}>
-                      <div className="phone-screen">
-                        {renderBezelScreen(
-                          thumbnails[resolvedActiveIndex] ?? null,
-                          activeMeta
-                            ? `Original image for entry #${resolvedActiveIndex}: ${activeMeta.label}`
-                            : 'Original image',
-                          'Rendering preview...',
-                        )}
-                      </div>
-                    </div>
-                    <div className="compare-caption">Before</div>
-                  </div>
-
-                  <div className="compare-pane compare-pane-after">
-                    <div className={`phone-bezel ${isLandscape ? 'landscape' : ''}`}>
-                      <div className="phone-screen">
-                        {renderBezelScreen(
-                          activeSlot?.previewUrl ?? null,
-                          `Custom boot logo preview for #${resolvedActiveIndex}`,
-                          'No replacement image staged for this slot',
-                        )}
-                      </div>
-                    </div>
-                    <div className="compare-caption">After</div>
-                  </div>
+                <div className="compare-subbar" role="group" aria-label="Compare view layout">
+                  <button
+                    ref={rippleRef}
+                    type="button"
+                    className={`preset-btn ${compareMode === 'swipe' ? 'active' : ''}`}
+                    aria-pressed={compareMode === 'swipe'}
+                    onClick={() => setCompareMode('swipe')}
+                  >
+                    Swipe Slider
+                  </button>
+                  <button
+                    ref={rippleRef}
+                    type="button"
+                    className={`preset-btn ${compareMode === 'side' ? 'active' : ''}`}
+                    aria-pressed={compareMode === 'side'}
+                    onClick={() => setCompareMode('side')}
+                  >
+                    Side by Side
+                  </button>
                 </div>
+
+                {compareMode === 'swipe' ? (
+                  <div key={`compare-swipe-${resolvedActiveIndex}`} className={`swipe-wrap ${compareAnimClass}`}>
+                    <div className={`phone-bezel phone-bezel-swipe ${isLandscape ? 'landscape' : ''}`}>
+                      <div
+                        ref={swipeStageRef}
+                        className="phone-screen swipe-screen"
+                        role="slider"
+                        tabIndex={0}
+                        aria-label="Before and after split comparison slider"
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={splitPct}
+                        onPointerDown={(event) => {
+                          swipeDraggingRef.current = true
+                          event.currentTarget.setPointerCapture(event.pointerId)
+                          updateSplitFromClientX(event.clientX)
+                        }}
+                        onPointerMove={(event) => {
+                          if (!swipeDraggingRef.current) return
+                          updateSplitFromClientX(event.clientX)
+                        }}
+                        onPointerUp={(event) => {
+                          swipeDraggingRef.current = false
+                          if (event.currentTarget.hasPointerCapture(event.pointerId)) {
+                            event.currentTarget.releasePointerCapture(event.pointerId)
+                          }
+                        }}
+                        onPointerCancel={() => {
+                          swipeDraggingRef.current = false
+                        }}
+                        onKeyDown={(event) => {
+                          const step = event.shiftKey ? 10 : 2
+                          if (event.key === 'ArrowLeft') {
+                            event.preventDefault()
+                            setSplitPct((prev) => Math.max(0, prev - step))
+                          } else if (event.key === 'ArrowRight') {
+                            event.preventDefault()
+                            setSplitPct((prev) => Math.min(100, prev + step))
+                          } else if (event.key === 'Home') {
+                            event.preventDefault()
+                            setSplitPct(0)
+                          } else if (event.key === 'End') {
+                            event.preventDefault()
+                            setSplitPct(100)
+                          }
+                        }}
+                      >
+                        <div className="swipe-layer swipe-layer-after">
+                          {renderBezelScreen(
+                            activeSlot?.previewUrl ?? null,
+                            `Custom boot logo preview for #${resolvedActiveIndex}`,
+                            'Stage replacement image to compare',
+                          )}
+                        </div>
+                        <div
+                          className="swipe-layer swipe-layer-before"
+                          style={{ clipPath: `inset(0 ${100 - splitPct}% 0 0)` }}
+                        >
+                          {renderBezelScreen(
+                            thumbnails[resolvedActiveIndex] ?? null,
+                            activeMeta
+                              ? `Original image for entry #${resolvedActiveIndex}: ${activeMeta.label}`
+                              : 'Original image',
+                            'Rendering preview...',
+                          )}
+                        </div>
+
+                        <span className="swipe-tag swipe-tag-before">Before</span>
+                        <span className="swipe-tag swipe-tag-after">After</span>
+
+                        <div
+                          className="swipe-divider"
+                          style={{ left: `${splitPct}%` }}
+                          aria-hidden="true"
+                        >
+                          <div className="swipe-handle">
+                            <ChevronLeftIcon width={12} height={12} />
+                            <ChevronRightIcon width={12} height={12} />
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                    <div className="compare-caption mono">
+                      Before {splitPct}% · After {100 - splitPct}%
+                    </div>
+                  </div>
+                ) : (
+                  <div
+                    key={`compare-pair-${resolvedActiveIndex}`}
+                    className={`phone-bezel-compare ${compareAnimClass}`}
+                  >
+                    <div className="compare-pane compare-pane-before">
+                      <div className={`phone-bezel ${isLandscape ? 'landscape' : ''}`}>
+                        <div className="phone-screen">
+                          {renderBezelScreen(
+                            thumbnails[resolvedActiveIndex] ?? null,
+                            activeMeta
+                              ? `Original image for entry #${resolvedActiveIndex}: ${activeMeta.label}`
+                              : 'Original image',
+                            'Rendering preview...',
+                          )}
+                        </div>
+                      </div>
+                      <div className="compare-caption">Before</div>
+                    </div>
+
+                    <div className="compare-pane compare-pane-after">
+                      <div className={`phone-bezel ${isLandscape ? 'landscape' : ''}`}>
+                        <div className="phone-screen">
+                          {renderBezelScreen(
+                            activeSlot?.previewUrl ?? null,
+                            `Custom boot logo preview for #${resolvedActiveIndex}`,
+                            'No replacement image staged for this slot',
+                          )}
+                        </div>
+                      </div>
+                      <div className="compare-caption">After</div>
+                    </div>
+                  </div>
+                )}
               </div>
             ) : (
               <div
