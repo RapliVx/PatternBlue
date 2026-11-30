@@ -836,3 +836,86 @@ export async function exportEntriesAsZipBlob(
   const zipped = zipSync(files, { level: 0 })
   return new Blob([new Uint8Array(zipped)], { type: 'application/zip' })
 }
+
+function fillRectBgra(
+  buf: Uint8Array,
+  stridePx: number,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number,
+  g: number,
+  b: number,
+): void {
+  const xEnd = x + w
+  const yEnd = y + h
+  for (let row = y; row < yEnd; row += 1) {
+    let off = (row * stridePx + x) * 4
+    for (let col = x; col < xEnd; col += 1) {
+      buf[off] = b
+      buf[off + 1] = g
+      buf[off + 2] = r
+      buf[off + 3] = 255
+      off += 4
+    }
+  }
+}
+
+function makeSampleFrameZlib(width: number, height: number, kind: 'boot' | 'battery' | 'fastboot'): Uint8Array {
+  const buf = new Uint8Array(width * height * 4)
+  fillRectBgra(buf, width, 0, 0, width, height, 11, 20, 19)
+
+  if (kind === 'boot') {
+    fillRectBgra(buf, width, 180, 520, 170, 260, 15, 118, 110)
+    fillRectBgra(buf, width, 370, 520, 170, 260, 127, 213, 201)
+    fillRectBgra(buf, width, 180, 800, 360, 110, 42, 91, 86)
+    fillRectBgra(buf, width, 240, 625, 50, 50, 226, 234, 231)
+    fillRectBgra(buf, width, 425, 620, 60, 60, 11, 31, 30)
+  } else if (kind === 'battery') {
+    fillRectBgra(buf, width, 305, 510, 110, 36, 140, 155, 152)
+    fillRectBgra(buf, width, 225, 546, 270, 470, 38, 48, 46)
+    fillRectBgra(buf, width, 249, 570, 222, 422, 16, 22, 21)
+    fillRectBgra(buf, width, 269, 892, 182, 80, 220, 58, 58)
+  } else {
+    fillRectBgra(buf, width, 140, 670, 440, 26, 127, 213, 201)
+    fillRectBgra(buf, width, 210, 728, 300, 140, 24, 58, 55)
+    fillRectBgra(buf, width, 240, 772, 240, 52, 214, 244, 239)
+    fillRectBgra(buf, width, 140, 902, 440, 16, 15, 118, 110)
+  }
+
+  return zlibSync(buf, { level: 6 })
+}
+
+/** Generates an in-memory 720x1600 BGRA32 synthetic MediaTek logo.bin for instant demo testing. */
+export function buildSampleLogoFile(): File {
+  const width = 720
+  const height = 1600
+  const bootBlob = makeSampleFrameZlib(width, height, 'boot')
+  const battBlob = makeSampleFrameZlib(width, height, 'battery')
+  const fastBlob = makeSampleFrameZlib(width, height, 'fastboot')
+  const blobs = [bootBlob, bootBlob, battBlob, fastBlob]
+
+  const count = blobs.length
+  const tableSize = 8 + count * 4
+  const totalSz = tableSize + blobs.reduce((acc, b) => acc + b.length, 0)
+  const out = new Uint8Array(MTK_HEADER_SIZE + totalSz)
+  const view = new DataView(out.buffer)
+
+  view.setUint32(0, MTK_HEADER_MAGIC, true)
+  view.setUint32(4, totalSz, true)
+  const labelBytes = new TextEncoder().encode('logo')
+  out.set(labelBytes, 8)
+
+  view.setUint32(MTK_HEADER_SIZE, count, true)
+  view.setUint32(MTK_HEADER_SIZE + 4, totalSz, true)
+
+  let cursor = tableSize
+  for (let i = 0; i < count; i += 1) {
+    view.setUint32(MTK_HEADER_SIZE + 8 + i * 4, cursor, true)
+    out.set(blobs[i], MTK_HEADER_SIZE + cursor)
+    cursor += blobs[i].length
+  }
+
+  return new File([out], 'logo_sample.bin', { type: 'application/octet-stream' })
+}

@@ -24,6 +24,7 @@ import {
   COMMON_MTK_RESOLUTIONS,
   MAX_LOGO_PAYLOAD_BYTES,
   MTK_HEADER_MAGIC,
+  buildSampleLogoFile,
   bytesPerPixel,
   exportEntriesAsZipBlob,
   makeScreenSpec,
@@ -37,6 +38,17 @@ import {
   type PixelFormat,
   type ScreenSpec,
 } from './lib/mtkLogo'
+import {
+  deleteDeviceBookmark,
+  loadDeviceBookmarks,
+  saveDeviceBookmark,
+  type DeviceBookmark,
+} from './lib/deviceBookmarks'
+
+interface BeforeInstallPromptEvent extends Event {
+  prompt: () => Promise<void>
+  userChoice: Promise<{ outcome: 'accepted' | 'dismissed' }>
+}
 
 const SEED_COLOR = '#0F766E'
 
@@ -115,6 +127,11 @@ export default function App() {
   const [draftHeight, setDraftHeight] = useState<number>(2436)
   const [draftFormat, setDraftFormat] = useState<PixelFormat>('bgra32')
   const [draftBudgetKey, setDraftBudgetKey] = useState<string>('16')
+  const [bookmarkName, setBookmarkName] = useState<string>('')
+  const [deviceBookmarks, setDeviceBookmarks] = useState<DeviceBookmark[]>(() => loadDeviceBookmarks())
+  const [flashHelperFile, setFlashHelperFile] = useState<string | null>(null)
+  const [copiedKey, setCopiedKey] = useState<string | null>(null)
+  const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null)
 
   const logoInputRef = useRef<HTMLInputElement>(null)
   const buildButtonRef = useRef<HTMLButtonElement | null>(null)
@@ -261,13 +278,26 @@ export default function App() {
     const timer = window.setTimeout(() => {
       warmUpLogoWorkers()
     }, 60)
+    const handleBeforeInstall = (event: Event) => {
+      event.preventDefault()
+      setInstallPrompt(event as BeforeInstallPromptEvent)
+    }
+    const handleAppInstalled = () => {
+      setInstallPrompt(null)
+    }
+    window.addEventListener('beforeinstallprompt', handleBeforeInstall)
+    window.addEventListener('appinstalled', handleAppInstalled)
     appendLog('INIT', 'PatternBlue ready (Universal MediaTek / Transsion)', {
       supportedContainers: 'MTK 0x58881688 header & raw bmp_to_raw',
       supportedPixelFormats: ['BGRA32', 'RGB565'],
       initialTheme: darkMode ? 'dark' : 'light',
       viewport: `${window.innerWidth}x${window.innerHeight}`,
     })
-    return () => window.clearTimeout(timer)
+    return () => {
+      window.clearTimeout(timer)
+      window.removeEventListener('beforeinstallprompt', handleBeforeInstall)
+      window.removeEventListener('appinstalled', handleAppInstalled)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
@@ -958,6 +988,8 @@ export default function App() {
       const blob = new Blob([new Uint8Array(bytes)], { type: 'application/octet-stream' })
       triggerDownloadBlob(blob, outFileName)
       setConfirmOpen(false)
+      setCopiedKey(null)
+      setFlashHelperFile(outFileName)
       setToastMsg(`Built ${outFileName} (${totalSz.toLocaleString()} B).`)
       appendLog(
         'REPACK',
@@ -1063,6 +1095,55 @@ export default function App() {
     profileButtonRef.current?.focus()
   }
 
+  const handleLoadSampleContainer = useCallback(() => {
+    const sample = buildSampleLogoFile()
+    appendLog('SAMPLE', 'Generated synthetic 720x1600 BGRA32 sample container', {
+      fileName: sample.name,
+      fileSizeBytes: sample.size,
+    })
+    void loadLogoFile(sample)
+  }, [appendLog, loadLogoFile])
+
+  const handleSaveBookmark = () => {
+    const name = bookmarkName.trim()
+    if (!name) return
+    const safeW = Math.max(120, Math.min(4096, Math.round(Number(draftWidth) || 1080)))
+    const safeH = Math.max(120, Math.min(4096, Math.round(Number(draftHeight) || 2436)))
+    const next = saveDeviceBookmark(deviceBookmarks, {
+      name,
+      width: safeW,
+      height: safeH,
+      pixelFormat: draftFormat,
+      budgetKey: draftBudgetKey,
+    })
+    setDeviceBookmarks(next)
+    setBookmarkName('')
+    setToastMsg(`Saved device preset "${name}".`)
+  }
+
+  const handleCopyFlashBlock = useCallback(async (key: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopiedKey(key)
+      setToastMsg('Fastboot command copied to clipboard.')
+    } catch {
+      setErrorMsg('Clipboard access unavailable in this browser context.')
+    }
+  }, [])
+
+  const handleTriggerPwaInstall = async () => {
+    if (!installPrompt) return
+    try {
+      await installPrompt.prompt()
+      const choice = await installPrompt.userChoice
+      if (choice.outcome === 'accepted') {
+        setInstallPrompt(null)
+      }
+    } catch {
+      setInstallPrompt(null)
+    }
+  }
+
   const capacityUsed = parsed ? estimatedTotalBytes : 0
   const capacityOverLimit = payloadBudgetBytes !== null && capacityUsed > payloadBudgetBytes
   const activePresetOptionValue =
@@ -1099,6 +1180,12 @@ export default function App() {
                   <span>{parsed ? 'Open Another File' : 'Open logo.bin'}</span>
                 </span>
               </Button>
+
+              {installPrompt && (
+                <Button size="xs" variant="tonal" shape="round" onClick={handleTriggerPwaInstall}>
+                  Install App
+                </Button>
+              )}
 
               <button
                 ref={rippleRef}
@@ -1221,9 +1308,14 @@ export default function App() {
                   Supported containers: <span className="mono">logo.bin</span>, <span className="mono">logo.img</span> (MTK magic <span className="mono">0x58881688</span> or raw table)
                 </p>
               </div>
-              <Button variant="filled" onClick={() => logoInputRef.current?.click()}>
-                Select File from Device
-              </Button>
+              <div className="empty-actions-row">
+                <Button variant="filled" onClick={() => logoInputRef.current?.click()}>
+                  Select File from Device
+                </Button>
+                <Button variant="tonal" onClick={handleLoadSampleContainer}>
+                  Try Sample Container
+                </Button>
+              </div>
             </div>
           </section>
         ) : (
@@ -1551,7 +1643,126 @@ export default function App() {
               ))}
             </select>
           </div>
+
+          <div className="profile-field-col bookmark-section">
+            <label htmlFor="bookmark-name-input" className="field-label">
+              Saved Device Bookmarks (Local)
+            </label>
+            <div className="bookmark-save-row">
+              <input
+                id="bookmark-name-input"
+                type="text"
+                className="profile-num-input"
+                placeholder="e.g. Tecno KJ7 / Infinix Note 30"
+                value={bookmarkName}
+                onChange={(event) => setBookmarkName(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter') {
+                    event.preventDefault()
+                    handleSaveBookmark()
+                  }
+                }}
+              />
+              <Button
+                size="xs"
+                variant="tonal"
+                shape="square"
+                disabled={!bookmarkName.trim()}
+                onClick={handleSaveBookmark}
+              >
+                Save Preset
+              </Button>
+            </div>
+            {deviceBookmarks.length > 0 && (
+              <div className="bookmark-list">
+                {deviceBookmarks.map((bm) => (
+                  <div key={bm.id} className="bookmark-item">
+                    <button
+                      ref={rippleRef}
+                      type="button"
+                      className="bookmark-apply-btn"
+                      onClick={() => {
+                        setDraftWidth(bm.width)
+                        setDraftHeight(bm.height)
+                        setDraftFormat(bm.pixelFormat)
+                        setDraftBudgetKey(bm.budgetKey)
+                      }}
+                    >
+                      <span className="bookmark-name">{bm.name}</span>
+                      <span className="bookmark-meta mono">
+                        {bm.width}×{bm.height} · {bm.pixelFormat.toUpperCase()} ·{' '}
+                        {bm.budgetKey === 'uncapped' ? 'Uncapped' : `${bm.budgetKey} MiB`}
+                      </span>
+                    </button>
+                    <button
+                      ref={rippleRef}
+                      type="button"
+                      className="bookmark-del-btn"
+                      aria-label={`Delete saved preset ${bm.name}`}
+                      onClick={() => setDeviceBookmarks((prev) => deleteDeviceBookmark(prev, bm.id))}
+                    >
+                      ×
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
+      </Dialog>
+
+      <Dialog
+        open={Boolean(flashHelperFile)}
+        headline={`Built ${flashHelperFile ?? 'logo_custom.bin'}`}
+        subtitle="Ready to flash via fastboot (keep your stock backup safe)."
+        closeButton
+        onClose={() => {
+          setFlashHelperFile(null)
+          buildButtonRef.current?.focus()
+        }}
+        actions={
+          <Button
+            variant="filled"
+            onClick={() => {
+              setFlashHelperFile(null)
+              buildButtonRef.current?.focus()
+            }}
+          >
+            Done
+          </Button>
+        }
+      >
+        {flashHelperFile && (
+          <div className="flash-helper-body">
+            {[
+              {
+                key: 'ab',
+                title: 'A/B Partition Devices (logo_a + logo_b)',
+                cmd: `fastboot flash logo_a ${flashHelperFile}\nfastboot flash logo_b ${flashHelperFile}\nfastboot reboot`,
+              },
+              {
+                key: 'aonly',
+                title: 'A-Only Partition Devices (logo)',
+                cmd: `fastboot flash logo ${flashHelperFile}\nfastboot reboot`,
+              },
+            ].map((item) => (
+              <div key={item.key} className="flash-cmd-card">
+                <div className="flash-cmd-header">
+                  <span className="field-label">{item.title}</span>
+                  <Button
+                    size="xs"
+                    variant="tonal"
+                    shape="round"
+                    onClick={() => void handleCopyFlashBlock(item.key, item.cmd)}
+                  >
+                    {copiedKey === item.key ? 'Copied' : 'Copy'}
+                  </Button>
+                </div>
+                <pre className="flash-cmd-pre mono">{item.cmd}</pre>
+              </div>
+            ))}
+          </div>
+        )}
       </Dialog>
 
       <Snackbar

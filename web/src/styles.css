@@ -1222,6 +1222,132 @@ html[data-theme='dark'] {
   gap: 12px;
 }
 
+.empty-actions-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+}
+
+.bookmark-section {
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--mtrl-sys-color-outline-variant) 50%, transparent);
+}
+
+.bookmark-save-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.bookmark-save-row .profile-num-input {
+  flex: 1;
+  min-width: 0;
+}
+
+.bookmark-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 150px;
+  overflow-y: auto;
+}
+
+.bookmark-item {
+  display: flex;
+  align-items: stretch;
+  gap: 3px;
+}
+
+.bookmark-apply-btn {
+  position: relative;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  border-radius: 12px 4px 4px 12px;
+  padding: 8px 12px;
+  background-color: var(--mtrl-sys-color-surface-container-high);
+  color: var(--mtrl-sys-color-on-surface);
+  font: inherit;
+  text-align: left;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.bookmark-apply-btn:hover {
+  background-color: var(--mtrl-sys-color-secondary-container);
+  color: var(--mtrl-sys-color-on-secondary-container);
+}
+
+.bookmark-name {
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.bookmark-meta {
+  font-size: 0.72rem;
+  color: var(--mtrl-sys-color-on-surface-variant);
+}
+
+.bookmark-del-btn {
+  position: relative;
+  overflow: hidden;
+  user-select: none;
+  -webkit-user-select: none;
+  flex: 0 0 40px;
+  border: 0;
+  border-radius: 4px 12px 12px 4px;
+  background-color: var(--mtrl-sys-color-error-container);
+  color: var(--mtrl-sys-color-on-error-container);
+  font: inherit;
+  font-size: 1.05rem;
+  font-weight: 600;
+}
+
+.bookmark-del-btn:hover {
+  background-color: var(--mtrl-sys-color-error);
+  color: var(--mtrl-sys-color-on-error);
+}
+
+.flash-helper-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 4px;
+}
+
+.flash-cmd-card {
+  border-radius: 14px;
+  padding: 12px 14px;
+  background-color: var(--mtrl-sys-color-surface-container-high);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.flash-cmd-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.flash-cmd-pre {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background-color: var(--mtrl-sys-color-surface-container-lowest, var(--mtrl-sys-color-surface));
+  color: var(--mtrl-sys-color-on-surface);
+  font-size: 0.78rem;
+  line-height: 1.5;
+  overflow-x: auto;
+  white-space: pre;
+}
+
 .bulk-edit-card {
   transition: background-color 220ms var(--ease-md3);
 }
