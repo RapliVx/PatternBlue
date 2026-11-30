@@ -6,33 +6,37 @@ import {
   type LogoEntryMeta,
   type ScreenSpec,
 } from '../lib/mtkLogo'
+import type { SlotReplacement } from '../App'
 import { rippleRef } from '../lib/useRipple'
-import { ChevronLeftIcon, ChevronRightIcon, DownloadIcon, ImageIcon, SlidersIcon } from './Icons'
+import { ChevronLeftIcon, ChevronRightIcon, DownloadIcon, ImageIcon, RevertIcon, SlidersIcon } from './Icons'
 
 export type PreviewTab = 'after' | 'before' | 'compare'
 
 interface LogoCustomizerProps {
   selectedIndices: number[]
+  activeEntryIndex: number | null
   entries: LogoEntryMeta[]
   screen: ScreenSpec
   payloadBudgetBytes: number | null
   thumbnails: Record<number, string>
-  afterPreviewUrl: string | null
-  customFileName: string | null
-  customZlibBytes: number | null
+  stagedSlots: Record<number, SlotReplacement>
+  stagedCount: number
+  stagedIndices: number[]
   estimatedTotalBytes: number
   fitMode: FitMode
   bgHexInput: string
   bgHexError: string | null
   previewTab: PreviewTab
-  isEncoding: boolean
+  anyEncoding: boolean
   hiddenOnMobile: boolean
   buildButtonRef: React.RefObject<HTMLButtonElement | null>
   profileButtonRef: React.RefObject<HTMLButtonElement | null>
+  onActiveEntryChange: (index: number) => void
   onPickCustomImage: (file: File) => void
   onFitChange: (fit: FitMode) => void
   onBgHexChange: (hex: string) => void
   onPreviewTabChange: (tab: PreviewTab) => void
+  onRevertSlots: (indices: number[]) => void
   onExportZip: () => void
   onOpenBuildConfirm: () => void
   onOpenProfileModal: () => void
@@ -74,26 +78,29 @@ function buildCarouselSlideNode(
 
 export const LogoCustomizer = memo(function LogoCustomizer({
   selectedIndices,
+  activeEntryIndex,
   entries,
   screen,
   payloadBudgetBytes,
   thumbnails,
-  afterPreviewUrl,
-  customFileName,
-  customZlibBytes,
+  stagedSlots,
+  stagedCount,
+  stagedIndices,
   estimatedTotalBytes,
   fitMode,
   bgHexInput,
   bgHexError,
   previewTab,
-  isEncoding,
+  anyEncoding,
   hiddenOnMobile,
   buildButtonRef,
   profileButtonRef,
+  onActiveEntryChange,
   onPickCustomImage,
   onFitChange,
   onBgHexChange,
   onPreviewTabChange,
+  onRevertSlots,
   onExportZip,
   onOpenBuildConfirm,
   onOpenProfileModal,
@@ -102,8 +109,6 @@ export const LogoCustomizer = memo(function LogoCustomizer({
   const carouselHostRef = useRef<HTMLDivElement | null>(null)
   const carouselRef = useRef<CarouselComponent | null>(null)
   const railRef = useRef<HTMLDivElement | null>(null)
-
-  const [activeEntryIndex, setActiveEntryIndex] = useState<number | null>(selectedIndices[0] ?? null)
 
   const overLimit = payloadBudgetBytes !== null && estimatedTotalBytes > payloadBudgetBytes
   const selectedIndicesKey = selectedIndices.join(',')
@@ -114,37 +119,41 @@ export const LogoCustomizer = memo(function LogoCustomizer({
   const resolvedPosition =
     resolvedActiveIndex !== null ? selectedIndices.indexOf(resolvedActiveIndex) : -1
   const activeMeta = resolvedActiveIndex !== null ? entries[resolvedActiveIndex] : undefined
+  const activeSlot = resolvedActiveIndex !== null ? stagedSlots[resolvedActiveIndex] : undefined
 
   const latestRef = useRef({
     selectedIndices,
     entries,
     thumbnails,
-    afterPreviewUrl,
+    stagedSlots,
     previewTab,
     resolvedPosition,
+    onActiveEntryChange,
   })
   latestRef.current = {
     selectedIndices,
     entries,
     thumbnails,
-    afterPreviewUrl,
+    stagedSlots,
     previewTab,
     resolvedPosition,
+    onActiveEntryChange,
   }
 
   const selectEntry = (entryIdx: number) => {
-    setActiveEntryIndex(entryIdx)
+    onActiveEntryChange(entryIdx)
   }
 
   const buildSlideForEntry = (entryIdx: number): CarouselSlide => {
-    const { entries: curEntries, thumbnails: curThumbs, afterPreviewUrl: curAfter, previewTab: curTab } =
+    const { entries: curEntries, thumbnails: curThumbs, stagedSlots: curStaged, previewTab: curTab } =
       latestRef.current
     const idxStr = String(entryIdx).padStart(2, '0')
     const meta = curEntries[entryIdx]
     const beforeUrl = curThumbs[entryIdx] ?? null
-    const displaySrc = curTab === 'after' ? (curAfter ?? beforeUrl) : beforeUrl
+    const slotAfterUrl = curStaged[entryIdx]?.previewUrl ?? null
+    const displaySrc = curTab === 'after' ? (slotAfterUrl ?? beforeUrl) : beforeUrl
     const altText =
-      curTab === 'after' && curAfter
+      curTab === 'after' && slotAfterUrl
         ? `Custom ${screen.width} by ${screen.height} preview for entry #${idxStr}`
         : meta
           ? `Original image for entry #${idxStr}: ${meta.label}`
@@ -179,7 +188,7 @@ export const LogoCustomizer = memo(function LogoCustomizer({
     instance.on('change', ({ value }) => {
       const targetIdx = latestRef.current.selectedIndices[value]
       if (targetIdx !== undefined) {
-        setActiveEntryIndex(targetIdx)
+        latestRef.current.onActiveEntryChange(targetIdx)
       }
     })
 
@@ -198,7 +207,7 @@ export const LogoCustomizer = memo(function LogoCustomizer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedIndicesKey, previewTab === 'compare', screen.width, screen.height])
 
-  // Refresh slide DOM contents cleanly in-place when decoded thumbnails or custom image update
+  // Refresh slide DOM contents cleanly in-place when decoded thumbnails or per-slot custom images update
   useEffect(() => {
     const instance = carouselRef.current
     if (!instance || previewTab === 'compare') return
@@ -206,7 +215,7 @@ export const LogoCustomizer = memo(function LogoCustomizer({
       instance.slides.updateSlide(pos, buildSlideForEntry(entryIdx))
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [thumbnails, afterPreviewUrl, previewTab])
+  }, [thumbnails, stagedSlots, previewTab])
 
   // Sync imperative Material Carousel position when changed via arrows or thumbnail rail
   useEffect(() => {
@@ -364,9 +373,9 @@ export const LogoCustomizer = memo(function LogoCustomizer({
                     <div className={`phone-bezel ${isLandscape ? 'landscape' : ''}`}>
                       <div className="phone-screen">
                         {renderBezelScreen(
-                          afterPreviewUrl,
+                          activeSlot?.previewUrl ?? null,
                           `Custom boot logo preview for #${resolvedActiveIndex}`,
-                          'No replacement image selected',
+                          'No replacement image staged for this slot',
                         )}
                       </div>
                     </div>
@@ -407,6 +416,7 @@ export const LogoCustomizer = memo(function LogoCustomizer({
                   #{String(resolvedActiveIndex).padStart(2, '0')}
                 </span>
                 <span className="carousel-meta-name">{activeMeta?.label ?? 'Entry'}</span>
+                {activeSlot && <span className="entry-edited-badge">Edited</span>}
                 {selectedIndices.length > 1 && (
                   <span className="carousel-counter mono">
                     {resolvedPosition + 1}/{selectedIndices.length}
@@ -440,8 +450,9 @@ export const LogoCustomizer = memo(function LogoCustomizer({
                 aria-label="Selected target entries"
               >
                 {selectedIndices.map((entryIdx) => {
-                  const thumbUrl = thumbnails[entryIdx]
+                  const thumbUrl = stagedSlots[entryIdx]?.previewUrl ?? thumbnails[entryIdx]
                   const isActive = resolvedActiveIndex === entryIdx
+                  const isThumbEdited = Boolean(stagedSlots[entryIdx])
                   const idxStr = String(entryIdx).padStart(2, '0')
                   const meta = entries[entryIdx]
                   return (
@@ -452,7 +463,7 @@ export const LogoCustomizer = memo(function LogoCustomizer({
                       type="button"
                       role="tab"
                       aria-selected={isActive}
-                      aria-label={`Preview selected entry #${idxStr}: ${meta?.label ?? 'Frame'}`}
+                      aria-label={`Preview selected entry #${idxStr}: ${meta?.label ?? 'Frame'}${isThumbEdited ? ', edited' : ''}`}
                       className={`carousel-thumb-item ${isActive ? 'active' : ''}`}
                       onClick={() => selectEntry(entryIdx)}
                     >
@@ -463,7 +474,10 @@ export const LogoCustomizer = memo(function LogoCustomizer({
                           <span className="carousel-thumb-fallback mono">#{idxStr}</span>
                         )}
                       </span>
-                      <span className="carousel-thumb-idx mono">#{idxStr}</span>
+                      <span className="carousel-thumb-idx mono">
+                        #{idxStr}
+                        {isThumbEdited && <span className="carousel-edited-dot" aria-hidden="true" />}
+                      </span>
                     </button>
                   )
                 })}
@@ -498,15 +512,38 @@ export const LogoCustomizer = memo(function LogoCustomizer({
               <Button
                 variant="tonal"
                 shape="square"
+                disabled={selectedIndices.length === 0}
                 onClick={() => imageInputRef.current?.click()}
               >
                 <span className="btn-label-row">
                   <ImageIcon width={18} height={18} />
-                  <span>{customFileName ? 'Replace Image' : 'Choose Image'}</span>
+                  <span>{activeSlot ? 'Replace Image' : 'Choose Image'}</span>
                 </span>
               </Button>
+              {activeSlot && resolvedActiveIndex !== null && (
+                <Button
+                  size="xs"
+                  variant="text"
+                  shape="round"
+                  onClick={() => {
+                    const revertTargets = selectedIndices.filter(
+                      (idx) => stagedSlots[idx]?.file === activeSlot.file,
+                    )
+                    onRevertSlots(revertTargets.length > 0 ? revertTargets : [resolvedActiveIndex])
+                  }}
+                >
+                  <span className="btn-label-row">
+                    <RevertIcon width={15} height={15} />
+                    <span>Revert</span>
+                  </span>
+                </Button>
+              )}
               <span className="file-meta-line">
-                {customFileName ? customFileName : 'No image selected'}
+                {activeSlot
+                  ? `${activeSlot.file.name} (${selectedIndices.length > 1 ? `applied to ${selectedIndices.length} selected` : `#${String(resolvedActiveIndex).padStart(2, '0')}`})`
+                  : selectedIndices.length > 0
+                    ? `Applies to ${selectedIndices.map((i) => `#${String(i).padStart(2, '0')}`).join(', ')}`
+                    : 'Select an entry from gallery'}
               </span>
             </div>
           </div>
@@ -576,15 +613,25 @@ export const LogoCustomizer = memo(function LogoCustomizer({
 
         <div className="connected-stack">
           <div className="connected-card connected-row">
-            <span>Target indices</span>
+            <span>Focused slot</span>
             <strong className="mono">
-              {selectedIndices.length} {selectedIndices.length === 1 ? 'entry' : 'entries'}
+              {resolvedActiveIndex !== null
+                ? `#${String(resolvedActiveIndex).padStart(2, '0')} · ${
+                    activeSlot?.zlibBlob
+                      ? `${activeSlot.zlibBlob.length.toLocaleString()} B`
+                      : activeSlot?.isEncoding
+                        ? 'Encoding...'
+                        : `${(activeMeta?.zsize ?? 0).toLocaleString()} B (stock)`
+                  }`
+                : 'None selected'}
             </strong>
           </div>
           <div className="connected-card connected-row">
-            <span>New entry size</span>
+            <span>Staged changes</span>
             <strong className="mono">
-              {customZlibBytes !== null ? `${customZlibBytes.toLocaleString()} B` : 'Not calculated'}
+              {stagedCount > 0
+                ? `${stagedCount} (${stagedIndices.map((i) => `#${String(i).padStart(2, '0')}`).join(', ')})`
+                : '0 entries'}
             </strong>
           </div>
           <div className="connected-card connected-row highlight">
@@ -606,10 +653,9 @@ export const LogoCustomizer = memo(function LogoCustomizer({
             shape="square"
             className="full-width-control"
             disabled={
-              isEncoding ||
+              anyEncoding ||
               Boolean(bgHexError) ||
-              selectedIndices.length === 0 ||
-              customZlibBytes === null ||
+              stagedCount === 0 ||
               overLimit
             }
             onClick={onOpenBuildConfirm}

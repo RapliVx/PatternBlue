@@ -730,6 +730,27 @@ html[data-theme='dark'] {
   color: var(--mtrl-sys-color-on-surface);
 }
 
+.entry-top-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.entry-edited-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 6px;
+  background-color: var(--mtrl-sys-color-tertiary-container);
+  color: var(--mtrl-sys-color-on-tertiary-container);
+  font-size: 0.65rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1;
+}
+
 .entry-check-pill {
   display: inline-flex;
   align-items: center;
@@ -744,7 +765,28 @@ html[data-theme='dark'] {
   transition: background-color 200ms var(--ease-md3), color 200ms var(--ease-md3);
 }
 
-.entry-card.selected .entry-check-pill {
+.entry-card.selected .entry-top-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.entry-edited-badge {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 6px;
+  background-color: var(--mtrl-sys-color-tertiary-container);
+  color: var(--mtrl-sys-color-on-tertiary-container);
+  font-size: 0.65rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1;
+}
+
+.entry-check-pill {
   background-color: var(--mtrl-sys-color-primary);
   color: var(--mtrl-sys-color-on-primary);
 }
@@ -770,7 +812,7 @@ html[data-theme='dark'] {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
 }
 
 .mini-action-btn {
@@ -778,15 +820,17 @@ html[data-theme='dark'] {
   overflow: hidden;
   user-select: none;
   -webkit-user-select: none;
-  width: 100%;
+  flex: 1 1 0;
+  min-width: 0;
   min-height: 44px;
-  border-radius: var(--card-seam) var(--card-seam) var(--card-br) var(--card-bl);
+  border-radius: var(--card-seam) var(--card-seam) var(--card-seam) var(--card-bl);
   border: 0;
   background-color: var(--gallery-action-bg, var(--mtrl-sys-color-surface-container-high));
   color: var(--mtrl-sys-color-on-surface);
   font: inherit;
   font-size: 0.8125rem;
   font-weight: 500;
+  white-space: nowrap;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -798,17 +842,34 @@ html[data-theme='dark'] {
     border-radius 240ms var(--ease-md3);
 }
 
-.entry-card.selected .mini-action-btn {
+.mini-action-btn:only-child {
+  border-radius: var(--card-seam) var(--card-seam) var(--card-br) var(--card-bl);
+}
+
+.mini-action-btn.mini-revert-btn {
+  flex: 0 0 44px;
+  padding: 0;
+  border-radius: var(--card-seam) var(--card-seam) var(--card-br) var(--card-seam);
+  background-color: var(--mtrl-sys-color-error-container);
+  color: var(--mtrl-sys-color-on-error-container);
+}
+
+.mini-action-btn.mini-revert-btn:hover:not(:disabled) {
+  background-color: var(--mtrl-sys-color-error);
+  color: var(--mtrl-sys-color-on-error);
+}
+
+.entry-card.selected .mini-action-btn:not(.mini-revert-btn) {
   background-color: var(--mtrl-sys-color-secondary-container);
   color: var(--mtrl-sys-color-on-secondary-container);
 }
 
-.mini-action-btn:hover:not(:disabled) {
+.mini-action-btn:not(.mini-revert-btn):hover:not(:disabled) {
   background-color: var(--mtrl-sys-color-secondary-container);
   color: var(--mtrl-sys-color-on-secondary-container);
 }
 
-.entry-card.selected .mini-action-btn:hover:not(:disabled) {
+.entry-card.selected .mini-action-btn:not(.mini-revert-btn):hover:not(:disabled) {
   background-color: var(--mtrl-sys-color-primary-container);
   color: var(--mtrl-sys-color-on-primary-container);
 }
@@ -1129,9 +1190,36 @@ html[data-theme='dark'] {
 }
 
 .carousel-thumb-idx {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
   font-size: 0.68rem;
   font-weight: 600;
   line-height: 1;
+}
+
+.carousel-edited-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 9999px;
+  background-color: var(--mtrl-sys-color-tertiary);
+}
+
+.confirm-delta-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+  max-height: 160px;
+  overflow-y: auto;
+  font-size: 0.78rem;
+  color: var(--mtrl-sys-color-on-surface-variant);
+}
+
+.confirm-delta-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
 }
 
 .phone-bezel {

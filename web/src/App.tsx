@@ -50,6 +50,16 @@ const BUDGET_PRESETS_MIB = [
 
 type MobileView = 'gallery' | 'editor'
 
+export interface SlotReplacement {
+  file: File
+  fitMode: FitMode
+  bgHex: string
+  previewUrl: string | null
+  zlibBlob: Uint8Array | null
+  isEncoding: boolean
+  revision: number
+}
+
 interface LoadingState {
   active: boolean
   message: string
@@ -89,14 +99,13 @@ export default function App() {
   const [toastMsg, setToastMsg] = useState<string>('')
   const [draggingLogo, setDraggingLogo] = useState<boolean>(false)
 
-  const [customFile, setCustomFile] = useState<File | null>(null)
-  const [fitMode, setFitMode] = useState<FitMode>('contain')
+  const [stagedSlots, setStagedSlots] = useState<Record<number, SlotReplacement>>({})
+  const [focusedEntryIndex, setFocusedEntryIndex] = useState<number | null>(null)
+  const [defaultFitMode, setDefaultFitMode] = useState<FitMode>('contain')
+  const [defaultBgHex, setDefaultBgHex] = useState<string>('000000')
   const [bgHexInput, setBgHexInput] = useState<string>('000000')
   const [bgHexError, setBgHexError] = useState<string | null>(null)
-  const [customEncoded, setCustomEncoded] = useState<Uint8Array | null>(null)
-  const [afterPreviewUrl, setAfterPreviewUrl] = useState<string | null>(null)
   const [previewTab, setPreviewTab] = useState<PreviewTab>('after')
-  const [isEncoding, setIsEncoding] = useState<boolean>(false)
   const [confirmOpen, setConfirmOpen] = useState<boolean>(false)
 
   // Screen & payload profile modal draft state
@@ -110,7 +119,9 @@ export default function App() {
   const buildButtonRef = useRef<HTMLButtonElement | null>(null)
   const profileButtonRef = useRef<HTMLButtonElement | null>(null)
   const thumbUrlsRef = useRef<string[]>([])
-  const afterUrlRef = useRef<string | null>(null)
+  const stagedUrlsRef = useRef<Set<string>>(new Set())
+  const encodeRevisionRef = useRef<number>(0)
+  const containerGenerationRef = useRef<number>(0)
   const renderJobIdRef = useRef<number>(0)
   const workspaceGridRef = useRef<HTMLDivElement | null>(null)
   const panelScrollMapRef = useRef<WeakMap<HTMLElement, PanelScrollState>>(new WeakMap())
@@ -259,21 +270,52 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  const resolvedFocusedIndex = useMemo(() => {
+    if (focusedEntryIndex !== null && selectedIndices.includes(focusedEntryIndex)) {
+      return focusedEntryIndex
+    }
+    return selectedIndices[0] ?? null
+  }, [focusedEntryIndex, selectedIndices])
+
+  const activeSlot = resolvedFocusedIndex !== null ? stagedSlots[resolvedFocusedIndex] : undefined
+  const activeFitMode = activeSlot?.fitMode ?? defaultFitMode
+
+  const stagedCount = Object.keys(stagedSlots).length
+
+  useEffect(() => {
+    const nextBg = activeSlot?.bgHex ?? defaultBgHex
+    setBgHexInput(nextBg)
+    setBgHexError(null)
+  }, [resolvedFocusedIndex, activeSlot?.bgHex, defaultBgHex])
+
+  // Revoke only preview URLs that are no longer referenced by any staged slot
+  useEffect(() => {
+    const inUse = new Set<string>()
+    for (const slot of Object.values(stagedSlots)) {
+      if (slot.previewUrl) inUse.add(slot.previewUrl)
+    }
+    for (const url of Array.from(stagedUrlsRef.current)) {
+      if (!inUse.has(url)) {
+        URL.revokeObjectURL(url)
+        stagedUrlsRef.current.delete(url)
+      }
+    }
+  }, [stagedSlots])
+
   useEffect(() => {
     if (!parsed) return
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {
       appendLog('RELOAD_GUARD', `Reload/close guard triggered while ${parsed.fileName} is loaded`, {
         fileName: parsed.fileName,
         selectedIndices,
-        hasCustomImage: Boolean(customFile),
-        customFileName: customFile?.name ?? null,
+        stagedCount,
       })
       event.preventDefault()
       event.returnValue = ''
     }
     window.addEventListener('beforeunload', handleBeforeUnload)
     return () => window.removeEventListener('beforeunload', handleBeforeUnload)
-  }, [appendLog, customFile, parsed, selectedIndices])
+  }, [appendLog, parsed, selectedIndices, stagedCount])
 
   useEffect(() => {
     const scheme = createScheme(SEED_COLOR, {
@@ -291,7 +333,8 @@ export default function App() {
     return () => {
       renderJobIdRef.current += 1
       thumbUrlsRef.current.forEach((u) => URL.revokeObjectURL(u))
-      if (afterUrlRef.current) URL.revokeObjectURL(afterUrlRef.current)
+      stagedUrlsRef.current.forEach((u) => URL.revokeObjectURL(u))
+      stagedUrlsRef.current.clear()
     }
   }, [])
 
@@ -377,6 +420,7 @@ export default function App() {
         window.clearTimeout(loaderDelayTimer)
 
         const parseMs = Math.round(performance.now() - t0)
+        containerGenerationRef.current += 1
         revokeThumbnails()
         setParsed(result)
         setPayloadBudgetBytes(result.defaultPayloadBudgetBytes)
@@ -384,13 +428,8 @@ export default function App() {
         const fsEntries = result.meta.filter((m) => m.isFullscreen)
         const nextSelected = pickInitialTargets(result)
         setSelectedIndices(nextSelected)
-        setCustomFile(null)
-        setCustomEncoded(null)
-        if (afterUrlRef.current) {
-          URL.revokeObjectURL(afterUrlRef.current)
-          afterUrlRef.current = null
-        }
-        setAfterPreviewUrl(null)
+        setFocusedEntryIndex(nextSelected[0] ?? null)
+        setStagedSlots({})
         setPreviewTab('before')
         setFilterTab(fsEntries.length > 0 ? 'fullscreen' : 'all')
 
@@ -449,119 +488,176 @@ export default function App() {
   )
 
   const parsedScreen: ScreenSpec | null = parsed ? parsed.screen : null
-  const latestEncodeContextRef = useRef({ parsed, selectedIndices, payloadBudgetBytes })
-  latestEncodeContextRef.current = { parsed, selectedIndices, payloadBudgetBytes }
+  const stagedSlotsRef = useRef(stagedSlots)
+  stagedSlotsRef.current = stagedSlots
 
-  useEffect(() => {
-    if (!customFile || !parsedScreen) return
-    let cancelled = false
+  const stageEncodeGroup = useCallback(
+    async (
+      targetIndices: number[],
+      file: File,
+      fitMode: FitMode,
+      bgHex: string,
+      screenOverride?: ScreenSpec,
+    ) => {
+      const targetScreen = screenOverride ?? parsedScreen
+      if (!targetScreen || targetIndices.length === 0) return
 
-    try {
-      normalizeHexColor(bgHexInput)
-      setBgHexError(null)
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Invalid hex color format.'
-      setBgHexError(msg)
-      appendLog('ERROR', `Invalid hex input: "${bgHexInput}"`, {
-        rawInput: bgHexInput,
-        error: msg,
+      try {
+        normalizeHexColor(bgHex)
+        setBgHexError(null)
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Invalid hex color format.'
+        setBgHexError(msg)
+        appendLog('ERROR', `Invalid hex input: "${bgHex}"`, { rawInput: bgHex, error: msg })
+        return
+      }
+
+      const uniqueTargets = Array.from(new Set(targetIndices)).sort((a, b) => a - b)
+      const batchRev = ++encodeRevisionRef.current
+      const generation = containerGenerationRef.current
+      const t0 = performance.now()
+
+      setStagedSlots((prev) => {
+        const next = { ...prev }
+        for (const idx of uniqueTargets) {
+          next[idx] = {
+            file,
+            fitMode,
+            bgHex,
+            previewUrl: prev[idx]?.previewUrl ?? null,
+            zlibBlob: null,
+            isEncoding: true,
+            revision: batchRev,
+          }
+        }
+        return next
       })
-      return
-    }
 
-    const t0 = performance.now()
-    setIsEncoding(true)
-    ;(async () => {
-      // Phase 1: instantaneous lightweight WebP visual preview (<15ms)
-      const staged = await renderCustomPreviewStage(customFile, parsedScreen, fitMode, bgHexInput)
-      if (cancelled) return
-      if (afterUrlRef.current) URL.revokeObjectURL(afterUrlRef.current)
-      const nextUrl = URL.createObjectURL(staged.previewBlob)
-      afterUrlRef.current = nextUrl
-      setAfterPreviewUrl(nextUrl)
-      setPreviewTab('after')
+      try {
+        // Phase 1: instantaneous lightweight WebP visual preview (<15ms), encoded once for the group
+        const staged = await renderCustomPreviewStage(file, targetScreen, fitMode, bgHex)
+        if (containerGenerationRef.current !== generation) return
 
-      // Phase 2: off-main-thread zlib level 9 compression
-      const zlibBlob = await encodeZlibOffThread(staged.rgba, parsedScreen)
-      if (cancelled) return
-      setCustomEncoded(zlibBlob)
+        const nextUrl = URL.createObjectURL(staged.previewBlob)
+        stagedUrlsRef.current.add(nextUrl)
+        let urlUsed = false
 
-      const {
-        parsed: curParsed,
-        selectedIndices: curSelected,
-        payloadBudgetBytes: curBudget,
-      } = latestEncodeContextRef.current
-      const newSize = zlibBlob.length
-      const deltaRows = curParsed
-        ? curSelected.map((idx) => {
-            const oldZ = curParsed.entries[idx]?.length ?? 0
-            return {
-              index: idx,
-              label: curParsed.meta[idx]?.label ?? '',
-              oldZlibBytes: oldZ,
-              newZlibBytes: newSize,
-              deltaBytes: newSize - oldZ,
+        setStagedSlots((prev) => {
+          let changed = false
+          const next = { ...prev }
+          for (const idx of uniqueTargets) {
+            const cur = prev[idx]
+            if (cur && cur.revision === batchRev) {
+              next[idx] = { ...cur, previewUrl: nextUrl }
+              urlUsed = true
+              changed = true
             }
-          })
-        : []
-      const totalDelta = deltaRows.reduce((acc, r) => acc + r.deltaBytes, 0)
-      const nextEstimated = curParsed ? curParsed.totalSz + totalDelta : newSize
-      const expectedRaw = parsedScreen.width * parsedScreen.height * bytesPerPixel(parsedScreen.pixelFormat)
-
-      appendLog(
-        'IMAGE',
-        `Encode ${customFile.name} (${staged.sourceWidth}x${staged.sourceHeight}) -> ${parsedScreen.width}x${parsedScreen.height} ${parsedScreen.pixelFormat.toUpperCase()} zlib ${newSize.toLocaleString()} B`,
-        {
-          fileName: customFile.name,
-          fileSizeBytes: customFile.size,
-          fileType: customFile.type || 'unknown',
-          sourceDimensions: `${staged.sourceWidth}x${staged.sourceHeight}`,
-          targetDimensions: `${parsedScreen.width}x${parsedScreen.height}`,
-          pixelFormat: parsedScreen.pixelFormat,
-          fitMode,
-          drawRect: staged.rect,
-          backgroundHex: staged.normalizedHex,
-          rawBytes: expectedRaw,
-          compressedZlibBytes: newSize,
-          compressionRatioPct: Number(((newSize / expectedRaw) * 100).toFixed(2)),
-          previewBytes: staged.previewBlob.size,
-          targetIndices: curSelected,
-          estimatedPayloadTotalBytes: nextEstimated,
-          payloadBudgetBytes: curBudget,
-          encodeTimeMs: Math.round(performance.now() - t0),
-        },
-        deltaRows,
-      )
-    })()
-      .catch((err) => {
-        if (cancelled) return
-        const msg = err instanceof Error ? err.message : 'Failed to process replacement image.'
-        setErrorMsg(msg)
-        appendLog('ERROR', `Failed to encode ${customFile.name}: ${msg}`, {
-          fileName: customFile.name,
-          fitMode,
-          bgHexInput,
+          }
+          if (!urlUsed) {
+            URL.revokeObjectURL(nextUrl)
+            stagedUrlsRef.current.delete(nextUrl)
+          }
+          return changed ? next : prev
         })
-      })
-      .finally(() => {
-        if (!cancelled) setIsEncoding(false)
-      })
+        if (urlUsed) {
+          setPreviewTab('after')
+        }
 
-    return () => {
-      cancelled = true
-    }
-  }, [appendLog, bgHexInput, customFile, fitMode, parsedScreen])
+        // Phase 2: off-main-thread zlib level 9 compression, computed once and shared across target group
+        const zlibBlob = await encodeZlibOffThread(staged.rgba, targetScreen)
+        if (containerGenerationRef.current !== generation) return
+
+        let applied = false
+        setStagedSlots((prev) => {
+          let changed = false
+          const next = { ...prev }
+          for (const idx of uniqueTargets) {
+            const cur = prev[idx]
+            if (cur && cur.revision === batchRev) {
+              next[idx] = { ...cur, zlibBlob, isEncoding: false }
+              changed = true
+              applied = true
+            }
+          }
+          return changed ? next : prev
+        })
+
+        if (!applied) return
+
+        const newSize = zlibBlob.length
+        const expectedRaw = targetScreen.width * targetScreen.height * bytesPerPixel(targetScreen.pixelFormat)
+        appendLog(
+          'IMAGE',
+          `Encode ${file.name} (${staged.sourceWidth}x${staged.sourceHeight}) -> ${targetScreen.width}x${targetScreen.height} ${targetScreen.pixelFormat.toUpperCase()} zlib ${newSize.toLocaleString()} B for [${uniqueTargets.map((i) => `#${String(i).padStart(2, '0')}`).join(', ')}]`,
+          {
+            fileName: file.name,
+            fileSizeBytes: file.size,
+            fileType: file.type || 'unknown',
+            sourceDimensions: `${staged.sourceWidth}x${staged.sourceHeight}`,
+            targetDimensions: `${targetScreen.width}x${targetScreen.height}`,
+            pixelFormat: targetScreen.pixelFormat,
+            fitMode,
+            drawRect: staged.rect,
+            backgroundHex: staged.normalizedHex,
+            rawBytes: expectedRaw,
+            compressedZlibBytes: newSize,
+            compressionRatioPct: Number(((newSize / expectedRaw) * 100).toFixed(2)),
+            previewBytes: staged.previewBlob.size,
+            targetIndices: uniqueTargets,
+            encodeTimeMs: Math.round(performance.now() - t0),
+          },
+        )
+      } catch (err) {
+        if (containerGenerationRef.current !== generation) return
+        const msg = err instanceof Error ? err.message : 'Failed to process replacement image.'
+        setStagedSlots((prev) => {
+          let changed = false
+          const next = { ...prev }
+          for (const idx of uniqueTargets) {
+            const cur = prev[idx]
+            if (cur && cur.revision === batchRev) {
+              next[idx] = { ...cur, isEncoding: false }
+              changed = true
+            }
+          }
+          return changed ? next : prev
+        })
+        setErrorMsg(msg)
+        appendLog('ERROR', `Failed to encode ${file.name}: ${msg}`, {
+          fileName: file.name,
+          fitMode,
+          bgHex,
+          targetIndices: uniqueTargets,
+        })
+      }
+    },
+    [appendLog, parsedScreen],
+  )
+
+  const stagedReadyEntries = useMemo(() => {
+    return Object.entries(stagedSlots)
+      .map(([k, slot]) => ({ index: Number(k), slot }))
+      .filter((item): item is { index: number; slot: SlotReplacement & { zlibBlob: Uint8Array } } =>
+        Boolean(item.slot.zlibBlob),
+      )
+      .sort((a, b) => a.index - b.index)
+  }, [stagedSlots])
+
+  const anyEncoding = useMemo(
+    () => Object.values(stagedSlots).some((slot) => slot.isEncoding),
+    [stagedSlots],
+  )
 
   const estimatedTotalBytes = useMemo(() => {
     if (!parsed) return 0
-    if (!customEncoded || selectedIndices.length === 0) return parsed.totalSz
+    if (stagedReadyEntries.length === 0) return parsed.totalSz
     let delta = 0
-    for (const idx of selectedIndices) {
-      const oldZ = parsed.entries[idx]?.length ?? 0
-      delta += customEncoded.length - oldZ
+    for (const { index, slot } of stagedReadyEntries) {
+      const oldZ = parsed.entries[index]?.length ?? 0
+      delta += slot.zlibBlob.length - oldZ
     }
     return parsed.totalSz + delta
-  }, [parsed, customEncoded, selectedIndices])
+  }, [parsed, stagedReadyEntries])
 
   const outFileName = useMemo(() => {
     if (!parsed) return 'logo_custom.bin'
@@ -580,26 +676,81 @@ export default function App() {
 
   const handlePickCustomImage = useCallback(
     (file: File) => {
-      appendLog('IMAGE', `Selected replacement image: ${file.name} (${file.size.toLocaleString()} B)`)
-      setCustomFile(file)
+      if (!parsed || selectedIndices.length === 0) return
+      const fitToUse = activeSlot?.fitMode ?? defaultFitMode
+      const bgToUse = activeSlot?.bgHex ?? defaultBgHex
+      appendLog('IMAGE', `Selected replacement image: ${file.name} (${file.size.toLocaleString()} B)`, {
+        targetIndices: selectedIndices,
+        fitMode: fitToUse,
+        bgHex: bgToUse,
+      })
+      void stageEncodeGroup(selectedIndices, file, fitToUse, bgToUse)
     },
-    [appendLog],
+    [activeSlot?.bgHex, activeSlot?.fitMode, appendLog, defaultBgHex, defaultFitMode, parsed, selectedIndices, stageEncodeGroup],
   )
+
+  const resolveSiblingIndicesForEdit = useCallback((): number[] => {
+    if (!activeSlot) return []
+    const matchingSelected = selectedIndices.filter(
+      (idx) => stagedSlotsRef.current[idx]?.file === activeSlot.file,
+    )
+    if (matchingSelected.length > 0) return matchingSelected
+    return resolvedFocusedIndex !== null ? [resolvedFocusedIndex] : []
+  }, [activeSlot, resolvedFocusedIndex, selectedIndices])
 
   const handleFitChange = useCallback(
     (nextFit: FitMode) => {
-      setFitMode(nextFit)
+      setDefaultFitMode(nextFit)
       appendLog('FIT', `Changed aspect fit mode to ${nextFit}`)
+      if (!activeSlot) return
+      const targets = resolveSiblingIndicesForEdit()
+      if (targets.length > 0) {
+        void stageEncodeGroup(targets, activeSlot.file, nextFit, activeSlot.bgHex)
+      }
     },
-    [appendLog],
+    [activeSlot, appendLog, resolveSiblingIndicesForEdit, stageEncodeGroup],
   )
 
   const handleBgHexChange = useCallback(
     (nextHex: string) => {
       setBgHexInput(nextHex)
-      if (/^#?[0-9a-fA-F]{6}$/.test(nextHex.trim())) {
-        appendLog('COLOR', `Changed canvas background to #${nextHex.trim().replace(/^#/, '').toUpperCase()}`)
+      if (!/^#?[0-9a-fA-F]{6}$/.test(nextHex.trim())) {
+        try {
+          normalizeHexColor(nextHex)
+        } catch (err) {
+          setBgHexError(err instanceof Error ? err.message : 'Invalid hex color format.')
+        }
+        return
       }
+      setBgHexError(null)
+      setDefaultBgHex(nextHex)
+      appendLog('COLOR', `Changed canvas background to #${nextHex.trim().replace(/^#/, '').toUpperCase()}`)
+      if (!activeSlot) return
+      const targets = resolveSiblingIndicesForEdit()
+      if (targets.length > 0) {
+        void stageEncodeGroup(targets, activeSlot.file, activeSlot.fitMode, nextHex)
+      }
+    },
+    [activeSlot, appendLog, resolveSiblingIndicesForEdit, stageEncodeGroup],
+  )
+
+  const handleRevertSlots = useCallback(
+    (indices: number[]) => {
+      if (indices.length === 0) return
+      setStagedSlots((prev) => {
+        let changed = false
+        const next = { ...prev }
+        for (const idx of indices) {
+          if (idx in next) {
+            delete next[idx]
+            changed = true
+          }
+        }
+        return changed ? next : prev
+      })
+      const label = indices.map((i) => `#${String(i).padStart(2, '0')}`).join(', ')
+      setToastMsg(`Reverted ${label} to original container frame.`)
+      appendLog('REVERT', `Reverted staged slots: ${label}`, { indices })
     },
     [appendLog],
   )
@@ -615,11 +766,11 @@ export default function App() {
   const handleOpenBuildConfirm = useCallback(() => {
     appendLog('DIALOG', `Opening build confirmation dialog for ${outFileName}`, {
       outputFileName: outFileName,
-      targetIndices: selectedIndices,
+      stagedIndices: stagedReadyEntries.map((item) => item.index),
       estimatedTotalBytes,
     })
     setConfirmOpen(true)
-  }, [appendLog, estimatedTotalBytes, outFileName, selectedIndices])
+  }, [appendLog, estimatedTotalBytes, outFileName, stagedReadyEntries])
 
   const handleToggleEntry = useCallback(
     (index: number) => {
@@ -628,6 +779,9 @@ export default function App() {
         const next = added
           ? [...prev, index].sort((a, b) => a - b)
           : prev.filter((item) => item !== index)
+        if (added) {
+          setFocusedEntryIndex(index)
+        }
         const meta = parsed?.meta[index]
         appendLog('SELECT', `${added ? 'Added' : 'Removed'} target #${String(index).padStart(2, '0')} (${meta?.label ?? ''})`, {
           toggledIndex: index,
@@ -646,12 +800,14 @@ export default function App() {
       if (!parsed) return
       if (preset === 'clear') {
         setSelectedIndices([])
+        setFocusedEntryIndex(null)
         appendLog('SELECT', 'Cleared selection preset', { preset, selectedIndices: [] })
         return
       }
       if (preset === 'final') {
         const next = parsed.lastFullscreenIndex !== null ? [parsed.lastFullscreenIndex] : []
         setSelectedIndices(next)
+        setFocusedEntryIndex(next[0] ?? null)
         appendLog('SELECT', `Applied Final Frame preset: ${next.join(', ')}`, {
           preset,
           selectedIndices: next,
@@ -660,6 +816,7 @@ export default function App() {
       }
       const next = pickInitialTargets(parsed)
       setSelectedIndices(next)
+      setFocusedEntryIndex(next[0] ?? null)
       appendLog('SELECT', `Applied Boot Logo preset: ${next.map((i) => `#${String(i).padStart(2, '0')}`).join(', ')}`, {
         preset,
         selectedIndices: next,
@@ -715,20 +872,21 @@ export default function App() {
   }, [appendLog, parsed, selectedIndices])
 
   const handleBuildAndDownload = () => {
-    if (!parsed || !customEncoded || selectedIndices.length === 0) return
+    if (!parsed || stagedReadyEntries.length === 0) return
     const t0 = performance.now()
     try {
       const replacements = new Map<number, Uint8Array>()
-      const deltaRows = selectedIndices.map((idx) => {
-        replacements.set(idx, customEncoded)
+      const deltaRows = stagedReadyEntries.map(({ index: idx, slot }) => {
+        replacements.set(idx, slot.zlibBlob)
         const oldZ = parsed.entries[idx]?.length ?? 0
         return {
           index: idx,
           label: parsed.meta[idx]?.label ?? '',
+          sourceImage: slot.file.name,
           oldOffsetHex: `0x${(parsed.meta[idx]?.offset ?? 0).toString(16).padStart(6, '0')}`,
           oldZlibBytes: oldZ,
-          newZlibBytes: customEncoded.length,
-          deltaBytes: customEncoded.length - oldZ,
+          newZlibBytes: slot.zlibBlob.length,
+          deltaBytes: slot.zlibBlob.length - oldZ,
         }
       })
 
@@ -749,10 +907,7 @@ export default function App() {
           payloadBudgetBytes,
           screen: `${parsed.screen.width}x${parsed.screen.height}`,
           pixelFormat: parsed.screen.pixelFormat,
-          fitMode,
-          backgroundHex: `#${bgHexInput.trim().replace(/^#/, '').toUpperCase()}`,
-          sourceImage: customFile?.name ?? null,
-          modifiedEntriesCount: selectedIndices.length,
+          modifiedEntriesCount: stagedReadyEntries.length,
           repackTimeMs: Math.round(performance.now() - t0),
         },
         deltaRows,
@@ -763,9 +918,7 @@ export default function App() {
       setConfirmOpen(false)
       setErrorMsg(msg)
       appendLog('ERROR', `Repack failed: ${msg}`, {
-        selectedIndices,
-        fitMode,
-        bgHexInput,
+        stagedIndices: stagedReadyEntries.map((s) => s.index),
       })
       buildButtonRef.current?.focus()
     }
@@ -798,9 +951,41 @@ export default function App() {
     const validSelected = selectedIndices.filter((idx) => nextParsed.meta[idx]?.isFullscreen)
     const nextSelected = validSelected.length > 0 ? validSelected : pickInitialTargets(nextParsed)
     setSelectedIndices(nextSelected)
+    setFocusedEntryIndex(nextSelected[0] ?? null)
     setFilterTab(nextParsed.meta.some((m) => m.isFullscreen) ? 'fullscreen' : 'all')
     setProfileOpen(false)
     setToastMsg(`Screen profile updated to ${safeW}×${safeH} ${draftFormat.toUpperCase()}.`)
+
+    // Re-encode any still-valid fullscreen staged groups cleanly for the updated screen profile
+    const groups = new Map<string, { indices: number[]; file: File; fitMode: FitMode; bgHex: string }>()
+    const nextSlots: Record<number, SlotReplacement> = {}
+    for (const [k, slot] of Object.entries(stagedSlots)) {
+      const idx = Number(k)
+      if (!nextParsed.meta[idx]?.isFullscreen) continue
+      nextSlots[idx] = { ...slot, zlibBlob: null, isEncoding: true }
+      const groupKey = `${slot.fitMode}:${slot.bgHex}`
+      let matchGroup: { indices: number[]; file: File; fitMode: FitMode; bgHex: string } | undefined
+      for (const [candidateKey, g] of groups) {
+        if (candidateKey.startsWith(`${groupKey}:`) && g.file === slot.file) {
+          matchGroup = g
+          break
+        }
+      }
+      if (matchGroup) {
+        matchGroup.indices.push(idx)
+      } else {
+        groups.set(`${groupKey}:${groups.size}`, {
+          indices: [idx],
+          file: slot.file,
+          fitMode: slot.fitMode,
+          bgHex: slot.bgHex,
+        })
+      }
+    }
+    setStagedSlots(nextSlots)
+    for (const g of groups.values()) {
+      void stageEncodeGroup(g.indices, g.file, g.fitMode, g.bgHex, nextScreen)
+    }
 
     appendLog('PROFILE', `Updated screen profile to ${safeW}x${safeH} ${draftFormat.toUpperCase()}`, {
       screen: `${safeW}x${safeH}`,
@@ -987,6 +1172,7 @@ export default function App() {
               keyIndices={parsed.keyIndices}
               lastFullscreenIndex={parsed.lastFullscreenIndex}
               thumbnails={thumbnails}
+              stagedSlots={stagedSlots}
               selected={selectedIndices}
               filterTab={filterTab}
               hiddenOnMobile={mobileView !== 'gallery'}
@@ -994,30 +1180,34 @@ export default function App() {
               onSelectPreset={handleSelectPreset}
               onToggleEntry={handleToggleEntry}
               onDownloadSinglePng={handleDownloadSinglePng}
+              onRevertEntry={(idx) => handleRevertSlots([idx])}
             />
 
             <LogoCustomizer
               selectedIndices={selectedIndices}
+              activeEntryIndex={resolvedFocusedIndex}
               entries={parsed.meta}
               screen={parsed.screen}
               payloadBudgetBytes={payloadBudgetBytes}
               thumbnails={thumbnails}
-              afterPreviewUrl={afterPreviewUrl}
-              customFileName={customFile?.name ?? null}
-              customZlibBytes={customEncoded?.length ?? null}
+              stagedSlots={stagedSlots}
+              stagedCount={stagedReadyEntries.length}
+              stagedIndices={stagedReadyEntries.map((item) => item.index)}
               estimatedTotalBytes={estimatedTotalBytes}
-              fitMode={fitMode}
+              fitMode={activeFitMode}
               bgHexInput={bgHexInput}
               bgHexError={bgHexError}
               previewTab={previewTab}
-              isEncoding={isEncoding}
+              anyEncoding={anyEncoding}
               hiddenOnMobile={mobileView !== 'editor'}
               buildButtonRef={buildButtonRef}
               profileButtonRef={profileButtonRef}
+              onActiveEntryChange={setFocusedEntryIndex}
               onPickCustomImage={handlePickCustomImage}
               onFitChange={handleFitChange}
               onBgHexChange={handleBgHexChange}
               onPreviewTabChange={handlePreviewTabChange}
+              onRevertSlots={handleRevertSlots}
               onExportZip={handleExportZip}
               onOpenBuildConfirm={handleOpenBuildConfirm}
               onOpenProfileModal={handleOpenProfileModal}
@@ -1110,10 +1300,24 @@ export default function App() {
             </span>
           </div>
           <div>
-            <strong>Overwritten entries:</strong>{' '}
-            <span className="mono">
-              {selectedIndices.map((idx) => `#${String(idx).padStart(2, '0')}`).join(', ')}
-            </span>
+            <strong>Overwritten entries ({stagedReadyEntries.length}):</strong>{' '}
+            <div className="confirm-delta-list mono">
+              {stagedReadyEntries.map(({ index: idx, slot }) => {
+                const oldZ = parsed?.entries[idx]?.length ?? 0
+                const delta = slot.zlibBlob.length - oldZ
+                const sign = delta >= 0 ? '+' : ''
+                return (
+                  <div key={idx} className="confirm-delta-row">
+                    <span>
+                      #{String(idx).padStart(2, '0')} ({slot.file.name})
+                    </span>
+                    <span>
+                      {slot.zlibBlob.length.toLocaleString()} B ({sign}{delta.toLocaleString()} B)
+                    </span>
+                  </div>
+                )
+              })}
+            </div>
           </div>
           <div>
             <strong>New payload size:</strong>{' '}

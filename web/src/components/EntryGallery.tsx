@@ -1,8 +1,9 @@
 import { memo, useEffect, useRef, useState, type CSSProperties } from 'react'
 import { Button, Chip, Chips } from 'material/react'
 import type { LogoEntryMeta, ScreenSpec } from '../lib/mtkLogo'
+import type { SlotReplacement } from '../App'
 import { rippleRef } from '../lib/useRipple'
-import { CheckIcon, DownloadIcon } from './Icons'
+import { CheckIcon, DownloadIcon, RevertIcon } from './Icons'
 
 export type FilterTab = 'fullscreen' | 'key' | 'all'
 
@@ -14,6 +15,7 @@ interface EntryGalleryProps {
   keyIndices: number[]
   lastFullscreenIndex: number | null
   thumbnails: Record<number, string>
+  stagedSlots: Record<number, SlotReplacement>
   selected: number[]
   filterTab: FilterTab
   hiddenOnMobile: boolean
@@ -21,6 +23,7 @@ interface EntryGalleryProps {
   onSelectPreset: (preset: 'boot' | 'final' | 'clear') => void
   onToggleEntry: (index: number) => void
   onDownloadSinglePng: (index: number) => void
+  onRevertEntry: (index: number) => void
 }
 
 function isSameSelection(a: number[], b: number[]): boolean {
@@ -38,6 +41,7 @@ export const EntryGallery = memo(function EntryGallery({
   keyIndices,
   lastFullscreenIndex,
   thumbnails,
+  stagedSlots,
   selected,
   filterTab,
   hiddenOnMobile,
@@ -45,6 +49,7 @@ export const EntryGallery = memo(function EntryGallery({
   onSelectPreset,
   onToggleEntry,
   onDownloadSinglePng,
+  onRevertEntry,
 }: EntryGalleryProps) {
   const fullscreenCount = entries.filter((e) => e.isFullscreen).length
   const keySet = new Set(keyIndices)
@@ -196,7 +201,9 @@ export const EntryGallery = memo(function EntryGallery({
         <div ref={gridRef} className="entry-grid" style={aspectStyle}>
           {visibleEntries.map((entry, idx) => {
             const isSelected = selected.includes(entry.index)
-            const thumbUrl = thumbnails[entry.index]
+            const staged = stagedSlots[entry.index]
+            const isStaged = Boolean(staged)
+            const thumbUrl = staged?.previewUrl ?? thumbnails[entry.index]
             const hexOffset = `0x${entry.offset.toString(16).padStart(6, '0')}`
             const idxStr = String(entry.index).padStart(2, '0')
             const colPos = gridCols > 1 ? idx % gridCols : 0
@@ -212,7 +219,10 @@ export const EntryGallery = memo(function EntryGallery({
                     : 'pos-mid'
 
             return (
-              <article key={entry.index} className={`entry-card ${posClass} ${isSelected ? 'selected' : ''}`}>
+              <article
+                key={entry.index}
+                className={`entry-card ${posClass} ${isSelected ? 'selected' : ''} ${isStaged ? 'staged' : ''}`}
+              >
                 <button
                   ref={rippleRef}
                   type="button"
@@ -221,7 +231,7 @@ export const EntryGallery = memo(function EntryGallery({
                   aria-pressed={isSelected}
                   aria-label={
                     entry.isFullscreen
-                      ? `Select entry #${idxStr} (${entry.label})`
+                      ? `Select entry #${idxStr} (${entry.label})${isStaged ? ', edited' : ''}`
                       : `Entry #${idxStr} (${entry.label}, ${entry.rawSize} bytes raw), does not match active ${screen.width} by ${screen.height} screen`
                   }
                   onClick={() => onToggleEntry(entry.index)}
@@ -231,8 +241,11 @@ export const EntryGallery = memo(function EntryGallery({
                       #{idxStr} · {hexOffset}
                     </span>
                     {entry.isFullscreen && (
-                      <span className="entry-check-pill" aria-hidden="true">
-                        {isSelected ? <CheckIcon /> : null}
+                      <span className="entry-top-actions">
+                        {isStaged && <span className="entry-edited-badge">Edited</span>}
+                        <span className="entry-check-pill" aria-hidden="true">
+                          {isSelected ? <CheckIcon /> : null}
+                        </span>
                       </span>
                     )}
                   </div>
@@ -261,8 +274,12 @@ export const EntryGallery = memo(function EntryGallery({
 
                   <div className="entry-role">{entry.label}</div>
                   <div className="entry-bytes mono">
-                    zlib {entry.zsize.toLocaleString()} B
-                    {entry.matchesPrimaryBoot && entry.index !== 0 ? ' · Matches #00' : ''}
+                    {staged
+                      ? staged.zlibBlob
+                        ? `zlib ${staged.zlibBlob.length.toLocaleString()} B`
+                        : 'Encoding...'
+                      : `zlib ${entry.zsize.toLocaleString()} B`}
+                    {!staged && entry.matchesPrimaryBoot && entry.index !== 0 ? ' · Matches #00' : ''}
                   </div>
                 </button>
 
@@ -276,8 +293,20 @@ export const EntryGallery = memo(function EntryGallery({
                       onClick={() => onDownloadSinglePng(entry.index)}
                     >
                       <DownloadIcon width={16} height={16} />
-                      Download PNG
+                      <span>PNG</span>
                     </button>
+                    {isStaged && (
+                      <button
+                        ref={rippleRef}
+                        type="button"
+                        className="mini-action-btn mini-revert-btn"
+                        title={`Revert #${idxStr} to original frame`}
+                        aria-label={`Revert entry #${idxStr} to original`}
+                        onClick={() => onRevertEntry(entry.index)}
+                      >
+                        <RevertIcon width={16} height={16} />
+                      </button>
+                    )}
                   </div>
                 )}
               </article>
