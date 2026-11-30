@@ -449,9 +449,11 @@ export default function App() {
   )
 
   const pickInitialTargets = useCallback((logoData: ParsedLogo): number[] => {
-    if (logoData.bootTargets.length > 0) return logoData.bootTargets
-    const firstFullscreen = logoData.meta.find((m) => m.isFullscreen)
-    return firstFullscreen ? [firstFullscreen.index] : []
+    const primary =
+      logoData.bootTargets[0] ??
+      logoData.meta.find((m) => m.isFullscreen)?.index ??
+      logoData.meta.find((m) => Boolean(getEntryTargetSpec(m, logoData.screen)))?.index
+    return primary !== undefined ? [primary] : []
   }, [])
 
   const loadLogoFile = useCallback(
@@ -1002,9 +1004,19 @@ export default function App() {
   const handleToggleBulkEdit = useCallback(
     (enabled: boolean) => {
       setBulkEditMode(enabled)
+      if (!enabled) {
+        setSelectedIndices((prev) => {
+          if (prev.length <= 1) return prev
+          const keep =
+            resolvedFocusedIndex !== null && prev.includes(resolvedFocusedIndex)
+              ? resolvedFocusedIndex
+              : prev[0]
+          return keep !== undefined ? [keep] : []
+        })
+      }
       appendLog('MODE', `Bulk Edit mode ${enabled ? 'enabled' : 'disabled'}`)
     },
-    [appendLog],
+    [appendLog, resolvedFocusedIndex],
   )
 
   const handleSelectAllFullscreen = useCallback(() => {
@@ -1069,12 +1081,14 @@ export default function App() {
       if (!parsed) return
       if (preset === 'final') {
         const next = parsed.lastFullscreenIndex !== null ? [parsed.lastFullscreenIndex] : []
+        setBulkEditMode(false)
         setSelectedIndices(next)
         setFocusedEntryIndex(next[0] ?? null)
         appendLog('SELECT', `Applied Final Frame preset: ${next.join(', ')}`, { preset, selectedIndices: next })
         return
       }
-      const next = pickInitialTargets(parsed)
+      const next = parsed.bootTargets.length > 0 ? parsed.bootTargets : pickInitialTargets(parsed)
+      setBulkEditMode(next.length > 1)
       setSelectedIndices(next)
       setFocusedEntryIndex(next[0] ?? null)
       appendLog('SELECT', `Applied Boot Logo preset: ${next.map((i) => `#${String(i).padStart(2, '0')}`).join(', ')}`, {
