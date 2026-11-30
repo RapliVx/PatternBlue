@@ -1,6 +1,6 @@
 import { memo, useEffect, useRef, useState, type CSSProperties } from 'react'
 import { createCarousel, type CarouselComponent, type CarouselSlide } from 'material/components/carousel'
-import { Button, ButtonGroup, ButtonGroupItem, Switch, TextField } from 'material/react'
+import { Button, ButtonGroup, ButtonGroupItem, TextField } from 'material/react'
 import {
   type FitMode,
   type LogoEntryMeta,
@@ -13,10 +13,9 @@ import { ChevronLeftIcon, ChevronRightIcon, DownloadIcon, ImageIcon, RevertIcon,
 export type PreviewTab = 'after' | 'before' | 'compare'
 
 interface LogoCustomizerProps {
+  selectedIndices: number[]
   carouselIndices: number[]
   activeEntryIndex: number | null
-  bootTargets: number[]
-  syncBootMirror: boolean
   entries: LogoEntryMeta[]
   screen: ScreenSpec
   payloadBudgetBytes: number | null
@@ -34,7 +33,6 @@ interface LogoCustomizerProps {
   buildButtonRef: React.RefObject<HTMLButtonElement | null>
   profileButtonRef: React.RefObject<HTMLButtonElement | null>
   onActiveEntryChange: (index: number) => void
-  onToggleSyncBootMirror: (checked: boolean) => void
   onPickCustomImage: (file: File) => void
   onFitChange: (fit: FitMode) => void
   onBgHexChange: (hex: string) => void
@@ -80,10 +78,9 @@ function buildCarouselSlideNode(
 }
 
 export const LogoCustomizer = memo(function LogoCustomizer({
+  selectedIndices,
   carouselIndices,
   activeEntryIndex,
-  bootTargets,
-  syncBootMirror,
   entries,
   screen,
   payloadBudgetBytes,
@@ -101,7 +98,6 @@ export const LogoCustomizer = memo(function LogoCustomizer({
   buildButtonRef,
   profileButtonRef,
   onActiveEntryChange,
-  onToggleSyncBootMirror,
   onPickCustomImage,
   onFitChange,
   onBgHexChange,
@@ -126,14 +122,6 @@ export const LogoCustomizer = memo(function LogoCustomizer({
     resolvedActiveIndex !== null ? carouselIndices.indexOf(resolvedActiveIndex) : -1
   const activeMeta = resolvedActiveIndex !== null ? entries[resolvedActiveIndex] : undefined
   const activeSlot = resolvedActiveIndex !== null ? stagedSlots[resolvedActiveIndex] : undefined
-  const isBootTargetFocused =
-    resolvedActiveIndex !== null && bootTargets.length > 1 && bootTargets.includes(resolvedActiveIndex)
-  const effectiveTargets =
-    isBootTargetFocused && syncBootMirror
-      ? bootTargets
-      : resolvedActiveIndex !== null
-        ? [resolvedActiveIndex]
-        : []
   const hasFullscreen = entries.some((entry) => entry.isFullscreen)
 
   const latestRef = useRef({
@@ -263,9 +251,11 @@ export const LogoCustomizer = memo(function LogoCustomizer({
     )
 
   const targetSummary =
-    resolvedActiveIndex !== null
-      ? `#${String(resolvedActiveIndex).padStart(2, '0')} · ${activeMeta?.label ?? 'Screen'}${isBootTargetFocused && syncBootMirror ? ' (+ mirror)' : ''}`
-      : 'No screen focused'
+    selectedIndices.length > 1
+      ? `Bulk target: ${selectedIndices.length} screens (${selectedIndices.map((i) => `#${String(i).padStart(2, '0')}`).join(', ')})`
+      : resolvedActiveIndex !== null
+        ? `#${String(resolvedActiveIndex).padStart(2, '0')} · ${activeMeta?.label ?? 'Screen'}`
+        : 'No screen targeted'
 
   const isLandscape = screen.width > screen.height
   const carouselMaxWidth = isLandscape ? 320 : 206
@@ -527,7 +517,7 @@ export const LogoCustomizer = memo(function LogoCustomizer({
               <Button
                 variant="tonal"
                 shape="square"
-                disabled={resolvedActiveIndex === null}
+                disabled={selectedIndices.length === 0 && resolvedActiveIndex === null}
                 onClick={() => imageInputRef.current?.click()}
               >
                 <span className="btn-label-row">
@@ -535,48 +525,39 @@ export const LogoCustomizer = memo(function LogoCustomizer({
                   <span>{activeSlot ? 'Replace Image' : 'Choose Image'}</span>
                 </span>
               </Button>
-              {activeSlot && resolvedActiveIndex !== null && (
-                <Button
-                  size="xs"
-                  variant="text"
-                  shape="round"
-                  onClick={() => {
-                    const revertTargets = effectiveTargets.filter(
-                      (idx) => stagedSlots[idx]?.file === activeSlot.file,
-                    )
-                    onRevertSlots(revertTargets.length > 0 ? revertTargets : [resolvedActiveIndex])
-                  }}
-                >
-                  <span className="btn-label-row">
-                    <RevertIcon width={15} height={15} />
-                    <span>Revert</span>
-                  </span>
-                </Button>
-              )}
+              {(() => {
+                const revertSelectedTargets = selectedIndices.filter((idx) => Boolean(stagedSlots[idx]))
+                const targets =
+                  revertSelectedTargets.length > 0
+                    ? revertSelectedTargets
+                    : activeSlot && resolvedActiveIndex !== null
+                      ? [resolvedActiveIndex]
+                      : []
+                if (targets.length === 0) return null
+                return (
+                  <Button
+                    size="xs"
+                    variant="text"
+                    shape="round"
+                    onClick={() => onRevertSlots(targets)}
+                  >
+                    <span className="btn-label-row">
+                      <RevertIcon width={15} height={15} />
+                      <span>{targets.length > 1 ? `Revert (${targets.length})` : 'Revert'}</span>
+                    </span>
+                  </Button>
+                )
+              })()}
               <span className="file-meta-line">
-                {activeSlot
-                  ? `${activeSlot.file.name} (${effectiveTargets.map((i) => `#${String(i).padStart(2, '0')}`).join(' + ')})`
-                  : effectiveTargets.length > 0
-                    ? `Applies to ${effectiveTargets.map((i) => `#${String(i).padStart(2, '0')}`).join(' + ')}`
-                    : 'Select a screen from gallery'}
+                {selectedIndices.length > 1
+                  ? `Bulk applies to ${selectedIndices.length} screens (${selectedIndices.map((i) => `#${String(i).padStart(2, '0')}`).join(', ')})`
+                  : activeSlot
+                    ? `${activeSlot.file.name} (#${String(resolvedActiveIndex).padStart(2, '0')})`
+                    : resolvedActiveIndex !== null
+                      ? `Applies to #${String(resolvedActiveIndex).padStart(2, '0')}`
+                      : 'Select 1 or more screens from gallery'}
               </span>
             </div>
-
-            {isBootTargetFocused && (
-              <div className="mirror-sync-row">
-                <div className="mirror-sync-text">
-                  <span className="mirror-sync-title">Sync Boot Mirror</span>
-                  <span className="file-meta-line mono">
-                    {bootTargets.map((i) => `#${String(i).padStart(2, '0')}`).join(' + ')}
-                  </span>
-                </div>
-                <Switch
-                  checked={syncBootMirror}
-                  aria-label="Sync boot logo mirrors automatically"
-                  onChange={(event) => onToggleSyncBootMirror(Boolean(event.detail?.checked))}
-                />
-              </div>
-            )}
           </div>
 
           <div className="connected-card field-group">

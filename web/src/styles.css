@@ -540,9 +540,9 @@ html[data-theme='dark'] {
 
 .preset-bar-card {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 10px 12px;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
 }
 
 .preset-chips-inline {
@@ -1239,7 +1239,37 @@ html[data-theme='dark'] {
   min-width: 0;
 }
 
-.mirror-sync-title {
+.bulk-toolbar-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding-top: 8px;
+  border-top: 1px solid color-mix(in srgb, var(--mtrl-sys-color-outline-variant) 45%, transparent);
+}
+
+.bulk-toggle-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+}
+
+.bulk-toggle-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.bulk-toolbar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bulk-toggle-title {
   font-size: 0.8125rem;
   font-weight: 600;
   color: var(--mtrl-sys-color-on-surface);

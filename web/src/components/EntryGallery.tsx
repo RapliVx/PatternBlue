@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState, type CSSProperties } from 'react'
-import { Button, Chip, Chips } from 'material/react'
+import { Button, Chip, Chips, Switch } from 'material/react'
 import type { LogoEntryMeta, ScreenSpec } from '../lib/mtkLogo'
 import type { SlotReplacement } from '../App'
 import { rippleRef } from '../lib/useRipple'
@@ -17,15 +17,25 @@ interface EntryGalleryProps {
   thumbnails: Record<number, string>
   stagedSlots: Record<number, SlotReplacement>
   stagedCount: number
-  activeEntryIndex: number | null
+  selectedIndices: number[]
+  bulkEditMode: boolean
   filterTab: FilterTab
   hiddenOnMobile: boolean
   onFilterChange: (tab: FilterTab) => void
   onSelectPreset: (preset: 'boot' | 'final') => void
-  onFocusEntry: (index: number) => void
+  onSelectCard: (index: number) => void
+  onToggleBulkEdit: (enabled: boolean) => void
+  onSelectAllFullscreen: () => void
   onDownloadSinglePng: (index: number) => void
   onRevertEntry: (index: number) => void
   onRevertAll: () => void
+}
+
+function isSameSelection(a: number[], b: number[]): boolean {
+  if (a.length !== b.length) return false
+  const sortedA = [...a].sort((x, y) => x - y)
+  const sortedB = [...b].sort((x, y) => x - y)
+  return sortedA.every((val, idx) => val === sortedB[idx])
 }
 
 export const EntryGallery = memo(function EntryGallery({
@@ -38,12 +48,15 @@ export const EntryGallery = memo(function EntryGallery({
   thumbnails,
   stagedSlots,
   stagedCount,
-  activeEntryIndex,
+  selectedIndices,
+  bulkEditMode,
   filterTab,
   hiddenOnMobile,
   onFilterChange,
   onSelectPreset,
-  onFocusEntry,
+  onSelectCard,
+  onToggleBulkEdit,
+  onSelectAllFullscreen,
   onDownloadSinglePng,
   onRevertEntry,
   onRevertAll,
@@ -58,14 +71,13 @@ export const EntryGallery = memo(function EntryGallery({
     return true
   })
 
-  const bootPrimary = bootTargets[0] ?? null
-  const trailingTarget =
-    lastFullscreenIndex !== null && lastFullscreenIndex !== bootPrimary
-      ? lastFullscreenIndex
-      : null
+  const trailingPreset =
+    lastFullscreenIndex !== null && !bootTargets.includes(lastFullscreenIndex)
+      ? [lastFullscreenIndex]
+      : []
 
-  const bootActive = bootPrimary !== null && activeEntryIndex === bootPrimary
-  const finalActive = trailingTarget !== null && activeEntryIndex === trailingTarget
+  const bootActive = bootTargets.length > 0 && isSameSelection(selectedIndices, bootTargets)
+  const finalActive = trailingPreset.length > 0 && isSameSelection(selectedIndices, trailingPreset)
   const activePresetValue = bootActive ? 'boot' : finalActive ? 'final' : ''
 
   const gridRef = useRef<HTMLDivElement | null>(null)
@@ -133,11 +145,11 @@ export const EntryGallery = memo(function EntryGallery({
         </div>
 
         <div className="connected-card preset-bar-card">
-          {(bootPrimary !== null || trailingTarget !== null) && (
+          {(bootTargets.length > 0 || trailingPreset.length > 0) && (
             <Chips
               selection="single"
               className="preset-chips-inline"
-              aria-label="Quick screen shortcuts"
+              aria-label="Target selection presets"
               value={activePresetValue}
               onChange={(event) => {
                 const raw = event.detail?.value
@@ -147,34 +159,67 @@ export const EntryGallery = memo(function EntryGallery({
                 }
               }}
             >
-              {bootPrimary !== null && (
+              {bootTargets.length > 0 && (
                 <Chip
                   value="boot"
                   variant="filter"
-                  label={`Boot Logo (#${String(bootPrimary).padStart(2, '0')})`}
+                  label={
+                    bootTargets.length > 1
+                      ? `Boot Logo (${bootTargets.join(' + ')})`
+                      : `Boot Logo (${bootTargets[0]})`
+                  }
                 />
               )}
-              {trailingTarget !== null && (
+              {trailingPreset.length > 0 && (
                 <Chip
                   value="final"
                   variant="filter"
                   label={
-                    entries.length >= 60 && trailingTarget === 60
+                    entries.length >= 60 && trailingPreset[0] === 60
                       ? 'Fastboot (60)'
-                      : `Final Frame (${trailingTarget})`
+                      : `Final Frame (${trailingPreset[0]})`
                   }
                 />
               )}
             </Chips>
           )}
-          <Button
-            variant="tonal"
-            shape="square"
-            disabled={stagedCount === 0}
-            onClick={onRevertAll}
-          >
-            {stagedCount > 0 ? `Revert All (${stagedCount})` : 'Revert All'}
-          </Button>
+          <div className="bulk-toolbar-row">
+            <label className="bulk-toggle-wrap">
+              <Switch
+                checked={bulkEditMode}
+                aria-label="Bulk edit multiple screens"
+                onChange={(event) => onToggleBulkEdit(Boolean(event.detail?.checked))}
+              />
+              <span className="bulk-toggle-copy">
+                <span className="bulk-toggle-title">Bulk Edit</span>
+                <span className="file-meta-line">
+                  {bulkEditMode
+                    ? `Multi-select (${selectedIndices.length} targeted)`
+                    : 'Tap card to edit 1 screen'}
+                </span>
+              </span>
+            </label>
+            <div className="bulk-toolbar-actions">
+              <Button
+                size="xs"
+                variant="tonal"
+                shape="square"
+                disabled={fullscreenCount === 0}
+                onClick={onSelectAllFullscreen}
+              >
+                Select All
+              </Button>
+              <Button
+                size="xs"
+                variant="tonal"
+                shape="square"
+                disabled={stagedCount === 0}
+                onClick={onRevertAll}
+              >
+                {stagedCount > 0 ? `Revert All (${stagedCount})` : 'Revert All'}
+              </Button>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -192,7 +237,7 @@ export const EntryGallery = memo(function EntryGallery({
       ) : (
         <div ref={gridRef} className="entry-grid" style={aspectStyle}>
           {visibleEntries.map((entry, idx) => {
-            const isSelected = activeEntryIndex === entry.index
+            const isSelected = selectedIndices.includes(entry.index)
             const staged = stagedSlots[entry.index]
             const isStaged = Boolean(staged)
             const thumbUrl = staged?.previewUrl ?? thumbnails[entry.index]
@@ -223,10 +268,10 @@ export const EntryGallery = memo(function EntryGallery({
                   aria-pressed={isSelected}
                   aria-label={
                     entry.isFullscreen
-                      ? `Focus entry #${idxStr} (${entry.label})${isStaged ? ', edited' : ''}`
+                      ? `${bulkEditMode ? 'Toggle' : 'Select'} entry #${idxStr} (${entry.label})${isStaged ? ', edited' : ''}`
                       : `Entry #${idxStr} (${entry.label}, ${entry.rawSize} bytes raw), does not match active ${screen.width} by ${screen.height} screen`
                   }
-                  onClick={() => onFocusEntry(entry.index)}
+                  onClick={() => onSelectCard(entry.index)}
                 >
                   <div className="entry-top-row">
                     <span className="entry-idx-tag mono">
