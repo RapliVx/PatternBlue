@@ -44,6 +44,22 @@ const FIND_AND_FLASH_POSIX = `detect_active_slot() {
   fi
 }
 
+append_block_target() {
+  SCAN_NAME="$1"
+  SCAN_TAG="$2"
+  for base in /dev/block/by-name /dev/block/platform/bootdevice/by-name /dev/block/platform/*/by-name; do
+    cand="$base/$SCAN_NAME"
+    [ -e "$cand" ] || continue
+    real=$(readlink -f "$cand" 2>/dev/null || echo "$cand")
+    [ -b "$real" ] || [ -e "$real" ] || continue
+    case "$SEEN_REALS" in
+      *"|$real|"*) continue ;;
+    esac
+    SEEN_REALS="$SEEN_REALS|$real|"
+    TARGETS="$TARGETS $SCAN_NAME:$real:$SCAN_TAG"
+  done
+}
+
 find_logo_targets() {
   TARGET_MODE="$1"
   detect_active_slot
@@ -58,42 +74,25 @@ find_logo_targets() {
   fi
 
   for part_name in $AB_ORDER; do
-    for base in /dev/block/by-name /dev/block/platform/bootdevice/by-name /dev/block/platform/*/by-name; do
-      cand="$base/$part_name"
-      [ -e "$cand" ] || continue
-      HAS_AB=1
-      real=$(readlink -f "$cand" 2>/dev/null || echo "$cand")
-      [ -b "$real" ] || [ -e "$real" ] || continue
-      case "$SEEN_REALS" in
-        *"|$real|"*) continue ;;
-      esac
-      SEEN_REALS="$SEEN_REALS|$real|"
-      if [ -n "$ACTIVE_SUFFIX" ]; then
-        if [ "$part_name" = "logo$ACTIVE_SUFFIX" ]; then
-          slot_tag="ACTIVE"
-        else
-          slot_tag="INACTIVE"
-          [ "$TARGET_MODE" = "active" ] && continue
-        fi
+    BEFORE_COUNT="$SEEN_REALS"
+    if [ -n "$ACTIVE_SUFFIX" ]; then
+      if [ "$part_name" = "logo$ACTIVE_SUFFIX" ]; then
+        append_block_target "$part_name" "ACTIVE"
+      elif [ "$TARGET_MODE" != "active" ]; then
+        append_block_target "$part_name" "INACTIVE"
       else
-        slot_tag="AB"
+        for base in /dev/block/by-name /dev/block/platform/bootdevice/by-name /dev/block/platform/*/by-name; do
+          [ -e "$base/$part_name" ] && HAS_AB=1
+        done
       fi
-      TARGETS="$TARGETS $part_name:$real:$slot_tag"
-    done
+    else
+      append_block_target "$part_name" "AB"
+    fi
+    [ "$SEEN_REALS" != "$BEFORE_COUNT" ] && HAS_AB=1
   done
 
   if [ "$HAS_AB" -eq 0 ]; then
-    for base in /dev/block/by-name /dev/block/platform/bootdevice/by-name /dev/block/platform/*/by-name; do
-      cand="$base/logo"
-      [ -e "$cand" ] || continue
-      real=$(readlink -f "$cand" 2>/dev/null || echo "$cand")
-      [ -b "$real" ] || [ -e "$real" ] || continue
-      case "$SEEN_REALS" in
-        *"|$real|"*) continue ;;
-      esac
-      SEEN_REALS="$SEEN_REALS|$real|"
-      TARGETS="$TARGETS logo:$real:AONLY"
-    done
+    append_block_target "logo" "AONLY"
   fi
 }
 
@@ -141,6 +140,9 @@ check_fit_partition() {
 flash_block_safe() {
   IMG_PATH="$1"
   BLK_DEV="$2"
+  if command -v blockdev >/dev/null 2>&1; then
+    blockdev --setrw "$BLK_DEV" 2>/dev/null || true
+  fi
   dd if="$IMG_PATH" of="$BLK_DEV" bs=4096 conv=fsync 2>/dev/null || dd if="$IMG_PATH" of="$BLK_DEV" bs=4096 || return 1
   sync
   return 0
@@ -150,7 +152,7 @@ flash_block_safe() {
 function makeUniversalUpdateBinary(meta: FlashableMeta): string {
   const slotMode: AbSlotMode = meta.slotMode ?? 'active'
   return `#!/sbin/sh
-# Universal PatternBlue installer for Custom Recovery (TWRP/OrangeFox) & Magisk Manager
+# Universal PatternBlue installer for Custom Recovery (TWRP/OrangeFox/PBRP) & Magisk Manager
 umask 022
 OUTFD="$2"
 ZIPFILE="$3"
@@ -167,7 +169,7 @@ ui_print() {
   fi
 }
 
-# Delegate to Magisk module installer only when running inside booted Android, never from TWRP
+# Delegate to Magisk installer only when booted in Android, never inside Custom Recovery
 IS_ANDROID_BOOTED=0
 if [ "$BOOTMODE" = "true" ]; then
   IS_ANDROID_BOOTED=1
@@ -187,6 +189,7 @@ fi
 if [ "$IS_ANDROID_BOOTED" -eq 1 ] && [ -f /data/adb/magisk/util_functions.sh ]; then
   export OUTFD ZIPFILE
   export BOOTMODE=true
+  export ASH_STANDALONE=1
   . /data/adb/magisk/util_functions.sh
   install_module
   exit $?
@@ -197,20 +200,17 @@ cleanup() {
 }
 trap cleanup EXIT
 
-ui_print "======================================="
-ui_print " PatternBlue Universal Logo (Recovery)"
-ui_print "======================================="
+ui_print "PatternBlue Universal Logo (Recovery)"
 ui_print "- Source : ${meta.sourceFileName}"
 ui_print "- Target : ${meta.screenLabel}"
 
 mkdir -p "$WORKDIR" || { ui_print "! Cannot create temp dir."; exit 1; }
-unzip -o "$ZIPFILE" "logo.bin" -d "$WORKDIR" >/dev/null 2>&1 || {
+LOGO_IMG="$WORKDIR/logo.bin"
+unzip -p "$ZIPFILE" "logo.bin" > "$LOGO_IMG" 2>/dev/null
+if [ ! -s "$LOGO_IMG" ]; then
   ui_print "! Failed to extract logo.bin from zip."
   exit 1
-}
-
-LOGO_IMG="$WORKDIR/logo.bin"
-[ -f "$LOGO_IMG" ] || { ui_print "! logo.bin missing."; exit 1; }
+fi
 
 ${FIND_AND_FLASH_POSIX}
 find_logo_targets "$TARGET_MODE"
@@ -241,22 +241,34 @@ exit 0
 function makeKsuCustomizeSh(meta: FlashableMeta): string {
   const slotMode: AbSlotMode = meta.slotMode ?? 'active'
   return `#!/system/bin/sh
-# Executed by KernelSU / APatch / Magisk module installer
+# Executed by KernelSU, APatch, or Magisk install_module with selective extraction
+SKIPUNZIP=1
+
 BACKUP_DIR="$MODPATH/backup"
 OLD_BACKUP_DIR="/data/adb/modules/patternblue_logo/backup"
-LOGO_IMG="$MODPATH/logo.bin"
+WORK_STAGE="\${TMPDIR:-$MODPATH}"
+LOGO_IMG="$WORK_STAGE/patternblue_logo.bin"
 TARGET_MODE="${slotMode}"
 
-ui_print "======================================="
-ui_print " PatternBlue Universal Logo (Module)"
-ui_print "======================================="
+cleanup_stage() {
+  rm -f "$LOGO_IMG"
+}
+trap cleanup_stage EXIT
+
+ui_print "PatternBlue Universal Logo (Module)"
 ui_print "- Source : ${meta.sourceFileName}"
 ui_print "- Target : ${meta.screenLabel}"
 
-[ -f "$LOGO_IMG" ] || unzip -o "$ZIPFILE" "logo.bin" -d "$MODPATH" >/dev/null 2>&1
-if [ ! -f "$LOGO_IMG" ]; then
-  abort "! Failed to locate logo.bin inside module zip."
+mkdir -p "$MODPATH" "$BACKUP_DIR" "$WORK_STAGE" || abort "! Failed to prepare module directories."
+unzip -p "$ZIPFILE" "module.prop" > "$MODPATH/module.prop" 2>/dev/null
+unzip -p "$ZIPFILE" "uninstall.sh" > "$MODPATH/uninstall.sh" 2>/dev/null
+unzip -p "$ZIPFILE" "logo.bin" > "$LOGO_IMG" 2>/dev/null
+
+if [ ! -s "$MODPATH/module.prop" ] || [ ! -s "$LOGO_IMG" ]; then
+  abort "! Failed to extract module payload from zip."
 fi
+chmod 0644 "$MODPATH/module.prop"
+[ -s "$MODPATH/uninstall.sh" ] && chmod 0755 "$MODPATH/uninstall.sh"
 
 ${FIND_AND_FLASH_POSIX}
 find_logo_targets "$TARGET_MODE"
@@ -264,8 +276,6 @@ print_slot_summary "$TARGET_MODE" || abort "! Active-only slot detection failed.
 if [ -z "$TARGETS" ]; then
   abort "! No MediaTek logo / logo_a / logo_b partition found."
 fi
-
-mkdir -p "$BACKUP_DIR"
 
 for item in $TARGETS; do
   PNAME=\${item%%:*}
@@ -276,13 +286,14 @@ for item in $TARGETS; do
     abort "! Aborting: payload does not fit $PNAME."
   fi
 
-  if [ -f "$OLD_BACKUP_DIR/$PNAME.img" ]; then
+  if [ -s "$OLD_BACKUP_DIR/$PNAME.img" ]; then
     ui_print "- Keeping existing stock backup for $PNAME."
     cp -f "$OLD_BACKUP_DIR/$PNAME.img" "$BACKUP_DIR/$PNAME.img"
-  elif [ ! -f "$BACKUP_DIR/$PNAME.img" ]; then
+  elif [ ! -s "$BACKUP_DIR/$PNAME.img" ]; then
     ui_print "- Backing up stock $PNAME to module backup/..."
-    dd if="$PDEV" of="$BACKUP_DIR/$PNAME.img" bs=4096 2>/dev/null || dd if="$PDEV" of="$BACKUP_DIR/$PNAME.img"
+    dd if="$PDEV" of="$BACKUP_DIR/$PNAME.img" bs=4096 2>/dev/null || dd if="$PDEV" of="$BACKUP_DIR/$PNAME.img" || abort "! Failed to back up stock $PNAME."
     sync
+    [ -s "$BACKUP_DIR/$PNAME.img" ] || abort "! Stock backup for $PNAME is empty."
   fi
 
   ui_print "- Flashing $PNAME [$PTAG] ($PDEV)..."
@@ -291,7 +302,6 @@ for item in $TARGETS; do
   fi
 done
 
-rm -f "$LOGO_IMG"
 ui_print "- Done! Uninstall this module anytime to restore stock logo."
 ui_print "- Reboot to apply the new bootloader image."
 `
@@ -306,7 +316,7 @@ BACKUP_DIR="$MODDIR/backup"
 [ -d "$BACKUP_DIR" ] || exit 0
 
 for bk in "$BACKUP_DIR"/*.img; do
-  [ -f "$bk" ] || continue
+  [ -s "$bk" ] || continue
   PNAME=$(basename "$bk" .img)
   TARGET_DEV=""
   for cand in \\
@@ -319,16 +329,23 @@ for bk in "$BACKUP_DIR"/*.img; do
       break
     fi
   done
-  if [ -n "$TARGET_DEV" ] && [ -e "$TARGET_DEV" ]; then
-    dd if="$bk" of="$TARGET_DEV" bs=4096 conv=fsync 2>/dev/null || dd if="$bk" of="$TARGET_DEV" bs=4096
-    sync
+  [ -n "$TARGET_DEV" ] && [ -e "$TARGET_DEV" ] || continue
+  if command -v blockdev >/dev/null 2>&1; then
+    BK_BYTES=$(wc -c < "$bk" 2>/dev/null | tr -d ' ')
+    PART_BYTES=$(blockdev --getsize64 "$TARGET_DEV" 2>/dev/null || echo "")
+    if [ -n "$PART_BYTES" ] && [ -n "$BK_BYTES" ] && [ "$BK_BYTES" -gt "$PART_BYTES" ]; then
+      continue
+    fi
+    blockdev --setrw "$TARGET_DEV" 2>/dev/null || true
   fi
+  dd if="$bk" of="$TARGET_DEV" bs=4096 conv=fsync 2>/dev/null || dd if="$bk" of="$TARGET_DEV" bs=4096
+  sync
 done
 `
 }
 
 /**
- * Builds a single universal flashable ZIP compatible with Custom Recovery (TWRP/OrangeFox/PBRP),
+ * Builds a universal flashable ZIP compatible with Custom Recovery (TWRP/OrangeFox/PBRP),
  * Magisk Manager, KernelSU, and APatch, including automatic A/B active slot detection.
  */
 export function buildUniversalFlashableZip(logoBytes: Uint8Array, meta: FlashableMeta): Blob {
