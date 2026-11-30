@@ -1,6 +1,6 @@
 import { memo, useEffect, useRef, useState, type CSSProperties } from 'react'
 import { createCarousel, type CarouselComponent, type CarouselSlide } from 'material/components/carousel'
-import { Button, ButtonGroup, ButtonGroupItem, TextField } from 'material/react'
+import { Button, ButtonGroup, ButtonGroupItem, Switch, TextField } from 'material/react'
 import {
   type FitMode,
   type LogoEntryMeta,
@@ -13,8 +13,10 @@ import { ChevronLeftIcon, ChevronRightIcon, DownloadIcon, ImageIcon, RevertIcon,
 export type PreviewTab = 'after' | 'before' | 'compare'
 
 interface LogoCustomizerProps {
-  selectedIndices: number[]
+  carouselIndices: number[]
   activeEntryIndex: number | null
+  bootTargets: number[]
+  syncBootMirror: boolean
   entries: LogoEntryMeta[]
   screen: ScreenSpec
   payloadBudgetBytes: number | null
@@ -32,6 +34,7 @@ interface LogoCustomizerProps {
   buildButtonRef: React.RefObject<HTMLButtonElement | null>
   profileButtonRef: React.RefObject<HTMLButtonElement | null>
   onActiveEntryChange: (index: number) => void
+  onToggleSyncBootMirror: (checked: boolean) => void
   onPickCustomImage: (file: File) => void
   onFitChange: (fit: FitMode) => void
   onBgHexChange: (hex: string) => void
@@ -77,8 +80,10 @@ function buildCarouselSlideNode(
 }
 
 export const LogoCustomizer = memo(function LogoCustomizer({
-  selectedIndices,
+  carouselIndices,
   activeEntryIndex,
+  bootTargets,
+  syncBootMirror,
   entries,
   screen,
   payloadBudgetBytes,
@@ -96,6 +101,7 @@ export const LogoCustomizer = memo(function LogoCustomizer({
   buildButtonRef,
   profileButtonRef,
   onActiveEntryChange,
+  onToggleSyncBootMirror,
   onPickCustomImage,
   onFitChange,
   onBgHexChange,
@@ -111,18 +117,27 @@ export const LogoCustomizer = memo(function LogoCustomizer({
   const railRef = useRef<HTMLDivElement | null>(null)
 
   const overLimit = payloadBudgetBytes !== null && estimatedTotalBytes > payloadBudgetBytes
-  const selectedIndicesKey = selectedIndices.join(',')
+  const carouselIndicesKey = carouselIndices.join(',')
   const resolvedActiveIndex =
-    activeEntryIndex !== null && selectedIndices.includes(activeEntryIndex)
+    activeEntryIndex !== null && carouselIndices.includes(activeEntryIndex)
       ? activeEntryIndex
-      : (selectedIndices[0] ?? null)
+      : (carouselIndices[0] ?? null)
   const resolvedPosition =
-    resolvedActiveIndex !== null ? selectedIndices.indexOf(resolvedActiveIndex) : -1
+    resolvedActiveIndex !== null ? carouselIndices.indexOf(resolvedActiveIndex) : -1
   const activeMeta = resolvedActiveIndex !== null ? entries[resolvedActiveIndex] : undefined
   const activeSlot = resolvedActiveIndex !== null ? stagedSlots[resolvedActiveIndex] : undefined
+  const isBootTargetFocused =
+    resolvedActiveIndex !== null && bootTargets.length > 1 && bootTargets.includes(resolvedActiveIndex)
+  const effectiveTargets =
+    isBootTargetFocused && syncBootMirror
+      ? bootTargets
+      : resolvedActiveIndex !== null
+        ? [resolvedActiveIndex]
+        : []
+  const hasFullscreen = entries.some((entry) => entry.isFullscreen)
 
   const latestRef = useRef({
-    selectedIndices,
+    carouselIndices,
     entries,
     thumbnails,
     stagedSlots,
@@ -131,7 +146,7 @@ export const LogoCustomizer = memo(function LogoCustomizer({
     onActiveEntryChange,
   })
   latestRef.current = {
-    selectedIndices,
+    carouselIndices,
     entries,
     thumbnails,
     stagedSlots,
@@ -164,16 +179,16 @@ export const LogoCustomizer = memo(function LogoCustomizer({
     }
   }
 
-  // Mount and rebuild official Material 3 Carousel when selection list or Compare toggle changes
+  // Mount and rebuild official Material 3 Carousel when active/edited frames or Compare toggle changes
   useEffect(() => {
     const host = carouselHostRef.current
-    if (!host || previewTab === 'compare' || selectedIndices.length === 0) {
+    if (!host || previewTab === 'compare' || carouselIndices.length === 0) {
       carouselRef.current?.destroy()
       carouselRef.current = null
       return
     }
 
-    const slides = selectedIndices.map((idx) => buildSlideForEntry(idx))
+    const slides = carouselIndices.map((idx) => buildSlideForEntry(idx))
     const initialSlide = Math.max(0, latestRef.current.resolvedPosition)
     const instance = createCarousel({
       variant: 'full-screen',
@@ -181,12 +196,12 @@ export const LogoCustomizer = memo(function LogoCustomizer({
       padding: 0,
       cornerRadius: isLandscape ? 14 : 20,
       initialSlide,
-      ariaLabel: 'Selected entries preview carousel',
+      ariaLabel: 'Screen preview carousel',
       slides,
     })
 
     instance.on('change', ({ value }) => {
-      const targetIdx = latestRef.current.selectedIndices[value]
+      const targetIdx = latestRef.current.carouselIndices[value]
       if (targetIdx !== undefined) {
         latestRef.current.onActiveEntryChange(targetIdx)
       }
@@ -205,13 +220,13 @@ export const LogoCustomizer = memo(function LogoCustomizer({
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [selectedIndicesKey, previewTab === 'compare', screen.width, screen.height])
+  }, [carouselIndicesKey, previewTab === 'compare', screen.width, screen.height])
 
   // Refresh slide DOM contents cleanly in-place when decoded thumbnails or per-slot custom images update
   useEffect(() => {
     const instance = carouselRef.current
     if (!instance || previewTab === 'compare') return
-    selectedIndices.forEach((entryIdx, pos) => {
+    carouselIndices.forEach((entryIdx, pos) => {
       instance.slides.updateSlide(pos, buildSlideForEntry(entryIdx))
     })
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -238,7 +253,7 @@ export const LogoCustomizer = memo(function LogoCustomizer({
     const railLeft =
       rail.scrollLeft + (thumbRect.left - railRect.left) - (railRect.width - thumbRect.width) / 2
     rail.scrollTo({ left: Math.max(0, railLeft), behavior: 'smooth' })
-  }, [resolvedActiveIndex, selectedIndicesKey])
+  }, [resolvedActiveIndex, carouselIndicesKey])
 
   const renderBezelScreen = (url: string | null, altText: string, fallbackText: string) =>
     url ? (
@@ -247,10 +262,10 @@ export const LogoCustomizer = memo(function LogoCustomizer({
       <span className="overlay-placeholder">{fallbackText}</span>
     )
 
-  const selectedLabel =
-    selectedIndices.length > 0
-      ? selectedIndices.map((idx) => `#${String(idx).padStart(2, '0')}`).join(', ')
-      : 'No target selected'
+  const targetSummary =
+    resolvedActiveIndex !== null
+      ? `#${String(resolvedActiveIndex).padStart(2, '0')} · ${activeMeta?.label ?? 'Screen'}${isBootTargetFocused && syncBootMirror ? ' (+ mirror)' : ''}`
+      : 'No screen focused'
 
   const isLandscape = screen.width > screen.height
   const carouselMaxWidth = isLandscape ? 320 : 206
@@ -299,7 +314,7 @@ export const LogoCustomizer = memo(function LogoCustomizer({
           </h2>
           <div className="profile-trigger-row">
             <div className="file-meta-line">
-              Target: {selectedLabel} · {screen.pixelFormat.toUpperCase()}
+              {targetSummary} · {screen.pixelFormat.toUpperCase()}
             </div>
             <Button
               size="xs"
@@ -340,7 +355,7 @@ export const LogoCustomizer = memo(function LogoCustomizer({
           <ButtonGroupItem value="compare" label="Compare" />
         </ButtonGroup>
 
-        {selectedIndices.length === 0 || resolvedActiveIndex === null ? (
+        {carouselIndices.length === 0 || resolvedActiveIndex === null ? (
           <div key="empty-stage" className={`phone-bezel ${isLandscape ? 'landscape' : ''}`}>
             <div className="phone-screen">
               <span className="overlay-placeholder">Select an entry from the gallery</span>
@@ -394,16 +409,16 @@ export const LogoCustomizer = memo(function LogoCustomizer({
             )}
 
             <div className="carousel-nav-row">
-              {selectedIndices.length > 1 && (
+              {carouselIndices.length > 1 && (
                 <button
                   ref={rippleRef}
                   type="button"
                   className="carousel-arrow-btn"
-                  aria-label="Previous selected entry"
+                  aria-label="Previous screen"
                   disabled={resolvedPosition <= 0}
                   onClick={() => {
                     if (resolvedPosition > 0) {
-                      selectEntry(selectedIndices[resolvedPosition - 1])
+                      selectEntry(carouselIndices[resolvedPosition - 1])
                     }
                   }}
                 >
@@ -417,23 +432,23 @@ export const LogoCustomizer = memo(function LogoCustomizer({
                 </span>
                 <span className="carousel-meta-name">{activeMeta?.label ?? 'Entry'}</span>
                 {activeSlot && <span className="entry-edited-badge">Edited</span>}
-                {selectedIndices.length > 1 && (
+                {carouselIndices.length > 1 && (
                   <span className="carousel-counter mono">
-                    {resolvedPosition + 1}/{selectedIndices.length}
+                    {resolvedPosition + 1}/{carouselIndices.length}
                   </span>
                 )}
               </div>
 
-              {selectedIndices.length > 1 && (
+              {carouselIndices.length > 1 && (
                 <button
                   ref={rippleRef}
                   type="button"
                   className="carousel-arrow-btn"
-                  aria-label="Next selected entry"
-                  disabled={resolvedPosition >= selectedIndices.length - 1}
+                  aria-label="Next screen"
+                  disabled={resolvedPosition >= carouselIndices.length - 1}
                   onClick={() => {
-                    if (resolvedPosition < selectedIndices.length - 1) {
-                      selectEntry(selectedIndices[resolvedPosition + 1])
+                    if (resolvedPosition < carouselIndices.length - 1) {
+                      selectEntry(carouselIndices[resolvedPosition + 1])
                     }
                   }}
                 >
@@ -442,14 +457,14 @@ export const LogoCustomizer = memo(function LogoCustomizer({
               )}
             </div>
 
-            {selectedIndices.length > 1 && (
+            {carouselIndices.length > 1 && (
               <div
                 ref={railRef}
                 className="carousel-thumbs-rail"
                 role="tablist"
-                aria-label="Selected target entries"
+                aria-label="Focused and edited screens"
               >
-                {selectedIndices.map((entryIdx) => {
+                {carouselIndices.map((entryIdx) => {
                   const thumbUrl = stagedSlots[entryIdx]?.previewUrl ?? thumbnails[entryIdx]
                   const isActive = resolvedActiveIndex === entryIdx
                   const isThumbEdited = Boolean(stagedSlots[entryIdx])
@@ -512,7 +527,7 @@ export const LogoCustomizer = memo(function LogoCustomizer({
               <Button
                 variant="tonal"
                 shape="square"
-                disabled={selectedIndices.length === 0}
+                disabled={resolvedActiveIndex === null}
                 onClick={() => imageInputRef.current?.click()}
               >
                 <span className="btn-label-row">
@@ -526,7 +541,7 @@ export const LogoCustomizer = memo(function LogoCustomizer({
                   variant="text"
                   shape="round"
                   onClick={() => {
-                    const revertTargets = selectedIndices.filter(
+                    const revertTargets = effectiveTargets.filter(
                       (idx) => stagedSlots[idx]?.file === activeSlot.file,
                     )
                     onRevertSlots(revertTargets.length > 0 ? revertTargets : [resolvedActiveIndex])
@@ -540,12 +555,28 @@ export const LogoCustomizer = memo(function LogoCustomizer({
               )}
               <span className="file-meta-line">
                 {activeSlot
-                  ? `${activeSlot.file.name} (${selectedIndices.length > 1 ? `applied to ${selectedIndices.length} selected` : `#${String(resolvedActiveIndex).padStart(2, '0')}`})`
-                  : selectedIndices.length > 0
-                    ? `Applies to ${selectedIndices.map((i) => `#${String(i).padStart(2, '0')}`).join(', ')}`
-                    : 'Select an entry from gallery'}
+                  ? `${activeSlot.file.name} (${effectiveTargets.map((i) => `#${String(i).padStart(2, '0')}`).join(' + ')})`
+                  : effectiveTargets.length > 0
+                    ? `Applies to ${effectiveTargets.map((i) => `#${String(i).padStart(2, '0')}`).join(' + ')}`
+                    : 'Select a screen from gallery'}
               </span>
             </div>
+
+            {isBootTargetFocused && (
+              <div className="mirror-sync-row">
+                <div className="mirror-sync-text">
+                  <span className="mirror-sync-title">Sync Boot Mirror</span>
+                  <span className="file-meta-line mono">
+                    {bootTargets.map((i) => `#${String(i).padStart(2, '0')}`).join(' + ')}
+                  </span>
+                </div>
+                <Switch
+                  checked={syncBootMirror}
+                  aria-label="Sync boot logo mirrors automatically"
+                  onChange={(event) => onToggleSyncBootMirror(Boolean(event.detail?.checked))}
+                />
+              </div>
+            )}
           </div>
 
           <div className="connected-card field-group">
@@ -670,10 +701,10 @@ export const LogoCustomizer = memo(function LogoCustomizer({
             variant="tonal"
             shape="round"
             className="full-width-control"
-            disabled={selectedIndices.length === 0}
+            disabled={!hasFullscreen}
             onClick={onExportZip}
           >
-            Export Selected (.zip PNG)
+            Export All Screens (.zip PNG)
           </Button>
         </div>
       </div>

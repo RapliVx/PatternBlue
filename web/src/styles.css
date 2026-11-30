@@ -1222,6 +1222,29 @@ html[data-theme='dark'] {
   gap: 12px;
 }
 
+.mirror-sync-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--mtrl-sys-color-outline-variant) 55%, transparent);
+}
+
+.mirror-sync-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.mirror-sync-title {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--mtrl-sys-color-on-surface);
+}
+
 .phone-bezel {
   width: min(210px, 100%);
   aspect-ratio: var(--screen-aspect, 1080 / 2436);

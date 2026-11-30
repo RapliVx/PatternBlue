@@ -89,7 +89,6 @@ export default function App() {
   const [parsed, setParsed] = useState<ParsedLogo | null>(null)
   const [payloadBudgetBytes, setPayloadBudgetBytes] = useState<number | null>(MAX_LOGO_PAYLOAD_BYTES)
   const [thumbnails, setThumbnails] = useState<Record<number, string>>({})
-  const [selectedIndices, setSelectedIndices] = useState<number[]>([])
   const [filterTab, setFilterTab] = useState<FilterTab>('fullscreen')
   const [mobileView, setMobileView] = useState<MobileView>('gallery')
   const [mobileNavHidden, setMobileNavHidden] = useState<boolean>(false)
@@ -101,6 +100,7 @@ export default function App() {
 
   const [stagedSlots, setStagedSlots] = useState<Record<number, SlotReplacement>>({})
   const [focusedEntryIndex, setFocusedEntryIndex] = useState<number | null>(null)
+  const [syncBootMirror, setSyncBootMirror] = useState<boolean>(true)
   const [defaultFitMode, setDefaultFitMode] = useState<FitMode>('contain')
   const [defaultBgHex, setDefaultBgHex] = useState<string>('000000')
   const [bgHexInput, setBgHexInput] = useState<string>('000000')
@@ -271,16 +271,29 @@ export default function App() {
   }, [])
 
   const resolvedFocusedIndex = useMemo(() => {
-    if (focusedEntryIndex !== null && selectedIndices.includes(focusedEntryIndex)) {
+    if (!parsed) return null
+    if (focusedEntryIndex !== null && parsed.meta[focusedEntryIndex]?.isFullscreen) {
       return focusedEntryIndex
     }
-    return selectedIndices[0] ?? null
-  }, [focusedEntryIndex, selectedIndices])
+    return parsed.bootTargets[0] ?? parsed.meta.find((m) => m.isFullscreen)?.index ?? null
+  }, [focusedEntryIndex, parsed])
 
   const activeSlot = resolvedFocusedIndex !== null ? stagedSlots[resolvedFocusedIndex] : undefined
   const activeFitMode = activeSlot?.fitMode ?? defaultFitMode
 
   const stagedCount = Object.keys(stagedSlots).length
+  const stagedSlotIndices = useMemo(
+    () =>
+      Object.keys(stagedSlots)
+        .map(Number)
+        .sort((a, b) => a - b),
+    [stagedSlots],
+  )
+  const carouselIndices = useMemo(() => {
+    const set = new Set<number>(stagedSlotIndices)
+    if (resolvedFocusedIndex !== null) set.add(resolvedFocusedIndex)
+    return Array.from(set).sort((a, b) => a - b)
+  }, [resolvedFocusedIndex, stagedSlotIndices])
 
   useEffect(() => {
     const nextBg = activeSlot?.bgHex ?? defaultBgHex
@@ -307,7 +320,7 @@ export default function App() {
     const handleBeforeUnload = (event: BeforeUnloadEvent) => {
       appendLog('RELOAD_GUARD', `Reload/close guard triggered while ${parsed.fileName} is loaded`, {
         fileName: parsed.fileName,
-        selectedIndices,
+        focusedEntryIndex: resolvedFocusedIndex,
         stagedCount,
       })
       event.preventDefault()
@@ -315,7 +328,7 @@ export default function App() {
     }
     window.addEventListener('beforeunload', handleBeforeUnload)
     return () => window.removeEventListener('beforeunload', handleBeforeUnload)
-  }, [appendLog, parsed, selectedIndices, stagedCount])
+  }, [appendLog, parsed, resolvedFocusedIndex, stagedCount])
 
   useEffect(() => {
     const scheme = createScheme(SEED_COLOR, {
@@ -426,9 +439,10 @@ export default function App() {
         setPayloadBudgetBytes(result.defaultPayloadBudgetBytes)
 
         const fsEntries = result.meta.filter((m) => m.isFullscreen)
-        const nextSelected = pickInitialTargets(result)
-        setSelectedIndices(nextSelected)
-        setFocusedEntryIndex(nextSelected[0] ?? null)
+        const initialTargets = pickInitialTargets(result)
+        const initialFocus = initialTargets[0] ?? null
+        setFocusedEntryIndex(initialFocus)
+        setSyncBootMirror(true)
         setStagedSlots({})
         setPreviewTab('before')
         setFilterTab(fsEntries.length > 0 ? 'fullscreen' : 'all')
@@ -457,7 +471,7 @@ export default function App() {
             fullscreenEntries: fsEntries.length,
             bootTargets: result.bootTargets,
             lastFullscreenIndex: result.lastFullscreenIndex,
-            defaultSelectedIndices: nextSelected,
+            defaultFocusedIndex: initialFocus,
             parseTimeMs: parseMs,
           },
           result.meta.map((m) => ({
@@ -470,7 +484,7 @@ export default function App() {
           })),
         )
 
-        void renderThumbnailsForParsed(result, [...nextSelected, ...result.keyIndices])
+        void renderThumbnailsForParsed(result, [...initialTargets, ...result.keyIndices])
       } catch (err) {
         finished = true
         window.clearTimeout(loaderDelayTimer)
@@ -674,29 +688,49 @@ export default function App() {
     [appendLog],
   )
 
+  const resolvePerScreenTargets = useCallback(
+    (entryIdx: number | null): number[] => {
+      if (!parsed || entryIdx === null) return []
+      if (syncBootMirror && parsed.bootTargets.length > 1 && parsed.bootTargets.includes(entryIdx)) {
+        return parsed.bootTargets
+      }
+      return [entryIdx]
+    },
+    [parsed, syncBootMirror],
+  )
+
   const handlePickCustomImage = useCallback(
     (file: File) => {
-      if (!parsed || selectedIndices.length === 0) return
+      const targets = resolvePerScreenTargets(resolvedFocusedIndex)
+      if (!parsed || targets.length === 0) return
       const fitToUse = activeSlot?.fitMode ?? defaultFitMode
       const bgToUse = activeSlot?.bgHex ?? defaultBgHex
       appendLog('IMAGE', `Selected replacement image: ${file.name} (${file.size.toLocaleString()} B)`, {
-        targetIndices: selectedIndices,
+        targetIndices: targets,
         fitMode: fitToUse,
         bgHex: bgToUse,
       })
-      void stageEncodeGroup(selectedIndices, file, fitToUse, bgToUse)
+      void stageEncodeGroup(targets, file, fitToUse, bgToUse)
     },
-    [activeSlot?.bgHex, activeSlot?.fitMode, appendLog, defaultBgHex, defaultFitMode, parsed, selectedIndices, stageEncodeGroup],
+    [
+      activeSlot?.bgHex,
+      activeSlot?.fitMode,
+      appendLog,
+      defaultBgHex,
+      defaultFitMode,
+      parsed,
+      resolvePerScreenTargets,
+      resolvedFocusedIndex,
+      stageEncodeGroup,
+    ],
   )
 
   const resolveSiblingIndicesForEdit = useCallback((): number[] => {
-    if (!activeSlot) return []
-    const matchingSelected = selectedIndices.filter(
-      (idx) => stagedSlotsRef.current[idx]?.file === activeSlot.file,
-    )
-    if (matchingSelected.length > 0) return matchingSelected
-    return resolvedFocusedIndex !== null ? [resolvedFocusedIndex] : []
-  }, [activeSlot, resolvedFocusedIndex, selectedIndices])
+    if (!activeSlot || resolvedFocusedIndex === null) return []
+    const scoped = resolvePerScreenTargets(resolvedFocusedIndex)
+    const matching = scoped.filter((idx) => stagedSlotsRef.current[idx]?.file === activeSlot.file)
+    return matching.length > 0 ? matching : [resolvedFocusedIndex]
+  }, [activeSlot, resolvePerScreenTargets, resolvedFocusedIndex])
 
   const handleFitChange = useCallback(
     (nextFit: FitMode) => {
@@ -755,6 +789,32 @@ export default function App() {
     [appendLog],
   )
 
+  const handleRevertAll = useCallback(() => {
+    setStagedSlots({})
+    setToastMsg('Reverted all staged screens to original frames.')
+    appendLog('REVERT', 'Reverted all staged slots')
+  }, [appendLog])
+
+  const handleToggleSyncMirror = useCallback(
+    (checked: boolean) => {
+      setSyncBootMirror(checked)
+      appendLog('MIRROR', `Boot Mirror auto-sync ${checked ? 'enabled' : 'disabled'}`)
+      if (!checked || !parsed || parsed.bootTargets.length <= 1 || resolvedFocusedIndex === null) return
+      if (!parsed.bootTargets.includes(resolvedFocusedIndex)) return
+      const slot = stagedSlotsRef.current[resolvedFocusedIndex]
+      if (slot) {
+        const missingMirrors = parsed.bootTargets.filter((idx) => {
+          const cur = stagedSlotsRef.current[idx]
+          return !cur || cur.file !== slot.file || cur.fitMode !== slot.fitMode || cur.bgHex !== slot.bgHex
+        })
+        if (missingMirrors.length > 0) {
+          void stageEncodeGroup(parsed.bootTargets, slot.file, slot.fitMode, slot.bgHex)
+        }
+      }
+    },
+    [appendLog, parsed, resolvedFocusedIndex, stageEncodeGroup],
+  )
+
   const handlePreviewTabChange = useCallback(
     (nextTab: PreviewTab) => {
       setPreviewTab(nextTab)
@@ -772,55 +832,33 @@ export default function App() {
     setConfirmOpen(true)
   }, [appendLog, estimatedTotalBytes, outFileName, stagedReadyEntries])
 
-  const handleToggleEntry = useCallback(
+  const handleFocusEntry = useCallback(
     (index: number) => {
-      setSelectedIndices((prev) => {
-        const added = !prev.includes(index)
-        const next = added
-          ? [...prev, index].sort((a, b) => a - b)
-          : prev.filter((item) => item !== index)
-        if (added) {
-          setFocusedEntryIndex(index)
-        }
-        const meta = parsed?.meta[index]
-        appendLog('SELECT', `${added ? 'Added' : 'Removed'} target #${String(index).padStart(2, '0')} (${meta?.label ?? ''})`, {
-          toggledIndex: index,
-          action: added ? 'add' : 'remove',
-          selectedIndices: next,
-          originalZlibSumBytes: next.reduce((acc, i) => acc + (parsed?.entries[i]?.length ?? 0), 0),
-        })
-        return next
+      setFocusedEntryIndex(index)
+      const meta = parsed?.meta[index]
+      appendLog('FOCUS', `Focused screen #${String(index).padStart(2, '0')} (${meta?.label ?? ''})`, {
+        focusedIndex: index,
       })
     },
     [appendLog, parsed],
   )
 
   const handleSelectPreset = useCallback(
-    (preset: 'boot' | 'final' | 'clear') => {
+    (preset: 'boot' | 'final') => {
       if (!parsed) return
-      if (preset === 'clear') {
-        setSelectedIndices([])
-        setFocusedEntryIndex(null)
-        appendLog('SELECT', 'Cleared selection preset', { preset, selectedIndices: [] })
-        return
-      }
       if (preset === 'final') {
-        const next = parsed.lastFullscreenIndex !== null ? [parsed.lastFullscreenIndex] : []
-        setSelectedIndices(next)
-        setFocusedEntryIndex(next[0] ?? null)
-        appendLog('SELECT', `Applied Final Frame preset: ${next.join(', ')}`, {
-          preset,
-          selectedIndices: next,
-        })
+        const next = parsed.lastFullscreenIndex
+        if (next !== null) {
+          setFocusedEntryIndex(next)
+          appendLog('FOCUS', `Focused Final Frame #${String(next).padStart(2, '0')}`, { preset, index: next })
+        }
         return
       }
-      const next = pickInitialTargets(parsed)
-      setSelectedIndices(next)
-      setFocusedEntryIndex(next[0] ?? null)
-      appendLog('SELECT', `Applied Boot Logo preset: ${next.map((i) => `#${String(i).padStart(2, '0')}`).join(', ')}`, {
-        preset,
-        selectedIndices: next,
-      })
+      const next = pickInitialTargets(parsed)[0] ?? null
+      if (next !== null) {
+        setFocusedEntryIndex(next)
+        appendLog('FOCUS', `Focused Boot Logo #${String(next).padStart(2, '0')}`, { preset, index: next })
+      }
     },
     [appendLog, parsed, pickInitialTargets],
   )
@@ -852,14 +890,16 @@ export default function App() {
   )
 
   const handleExportZip = useCallback(async () => {
-    if (!parsed || selectedIndices.length === 0) return
+    if (!parsed) return
+    const allFullscreenIndices = parsed.meta.filter((m) => m.isFullscreen).map((m) => m.index)
+    if (allFullscreenIndices.length === 0) return
     const t0 = performance.now()
     try {
-      const zipBlob = await exportEntriesAsZipBlob(parsed, selectedIndices)
+      const zipBlob = await exportEntriesAsZipBlob(parsed, allFullscreenIndices)
       triggerDownloadBlob(zipBlob, 'extracted_logos.zip')
-      setToastMsg(`Downloading ${selectedIndices.length} PNGs in extracted_logos.zip`)
-      appendLog('EXPORT', `Exported ZIP archive (${selectedIndices.length} PNGs)`, {
-        indices: selectedIndices,
+      setToastMsg(`Downloading ${allFullscreenIndices.length} PNGs in extracted_logos.zip`)
+      appendLog('EXPORT', `Exported ZIP archive (${allFullscreenIndices.length} PNGs)`, {
+        indices: allFullscreenIndices,
         fileName: 'extracted_logos.zip',
         zipBytes: zipBlob.size,
         elapsedMs: Math.round(performance.now() - t0),
@@ -867,9 +907,9 @@ export default function App() {
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Failed to create ZIP archive.'
       setErrorMsg(msg)
-      appendLog('ERROR', `ZIP export failed: ${msg}`, { indices: selectedIndices })
+      appendLog('ERROR', `ZIP export failed: ${msg}`, { indices: allFullscreenIndices })
     }
-  }, [appendLog, parsed, selectedIndices])
+  }, [appendLog, parsed])
 
   const handleBuildAndDownload = () => {
     if (!parsed || stagedReadyEntries.length === 0) return
@@ -948,10 +988,11 @@ export default function App() {
     setParsed(nextParsed)
     setPayloadBudgetBytes(nextBudget)
 
-    const validSelected = selectedIndices.filter((idx) => nextParsed.meta[idx]?.isFullscreen)
-    const nextSelected = validSelected.length > 0 ? validSelected : pickInitialTargets(nextParsed)
-    setSelectedIndices(nextSelected)
-    setFocusedEntryIndex(nextSelected[0] ?? null)
+    const nextFocus =
+      resolvedFocusedIndex !== null && nextParsed.meta[resolvedFocusedIndex]?.isFullscreen
+        ? resolvedFocusedIndex
+        : (pickInitialTargets(nextParsed)[0] ?? null)
+    setFocusedEntryIndex(nextFocus)
     setFilterTab(nextParsed.meta.some((m) => m.isFullscreen) ? 'fullscreen' : 'all')
     setProfileOpen(false)
     setToastMsg(`Screen profile updated to ${safeW}×${safeH} ${draftFormat.toUpperCase()}.`)
@@ -992,7 +1033,7 @@ export default function App() {
       pixelFormat: draftFormat,
       payloadBudgetBytes: nextBudget,
       matchingFullscreenCount: nextParsed.meta.filter((m) => m.isFullscreen).length,
-      selectedIndices: nextSelected,
+      focusedEntryIndex: nextFocus,
     })
 
     void renderThumbnailsForParsed(nextParsed)
@@ -1173,19 +1214,23 @@ export default function App() {
               lastFullscreenIndex={parsed.lastFullscreenIndex}
               thumbnails={thumbnails}
               stagedSlots={stagedSlots}
-              selected={selectedIndices}
+              stagedCount={stagedCount}
+              activeEntryIndex={resolvedFocusedIndex}
               filterTab={filterTab}
               hiddenOnMobile={mobileView !== 'gallery'}
               onFilterChange={handleFilterChange}
               onSelectPreset={handleSelectPreset}
-              onToggleEntry={handleToggleEntry}
+              onFocusEntry={handleFocusEntry}
               onDownloadSinglePng={handleDownloadSinglePng}
               onRevertEntry={(idx) => handleRevertSlots([idx])}
+              onRevertAll={handleRevertAll}
             />
 
             <LogoCustomizer
-              selectedIndices={selectedIndices}
+              carouselIndices={carouselIndices}
               activeEntryIndex={resolvedFocusedIndex}
+              bootTargets={parsed.bootTargets}
+              syncBootMirror={syncBootMirror}
               entries={parsed.meta}
               screen={parsed.screen}
               payloadBudgetBytes={payloadBudgetBytes}
@@ -1203,6 +1248,7 @@ export default function App() {
               buildButtonRef={buildButtonRef}
               profileButtonRef={profileButtonRef}
               onActiveEntryChange={setFocusedEntryIndex}
+              onToggleSyncBootMirror={handleToggleSyncMirror}
               onPickCustomImage={handlePickCustomImage}
               onFitChange={handleFitChange}
               onBgHexChange={handleBgHexChange}
@@ -1225,14 +1271,17 @@ export default function App() {
             {[
               {
                 view: 'gallery' as const,
-                ariaLabel: `Container Entries (${selectedIndices.length} selected)`,
-                activeLabel: `Entries (${selectedIndices.length})`,
+                ariaLabel: `Container Entries (${stagedCount} edited)`,
+                activeLabel: stagedCount > 0 ? `Entries (${stagedCount})` : 'Entries',
                 icon: <LayersIcon width={18} height={18} />,
               },
               {
                 view: 'editor' as const,
                 ariaLabel: 'Screen Editor & Export',
-                activeLabel: 'Editor',
+                activeLabel:
+                  resolvedFocusedIndex !== null
+                    ? `Editor (#${String(resolvedFocusedIndex).padStart(2, '0')})`
+                    : 'Editor',
                 icon: <SlidersIcon width={18} height={18} />,
               },
             ].map((item) => {

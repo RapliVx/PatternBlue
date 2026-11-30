@@ -16,21 +16,16 @@ interface EntryGalleryProps {
   lastFullscreenIndex: number | null
   thumbnails: Record<number, string>
   stagedSlots: Record<number, SlotReplacement>
-  selected: number[]
+  stagedCount: number
+  activeEntryIndex: number | null
   filterTab: FilterTab
   hiddenOnMobile: boolean
   onFilterChange: (tab: FilterTab) => void
-  onSelectPreset: (preset: 'boot' | 'final' | 'clear') => void
-  onToggleEntry: (index: number) => void
+  onSelectPreset: (preset: 'boot' | 'final') => void
+  onFocusEntry: (index: number) => void
   onDownloadSinglePng: (index: number) => void
   onRevertEntry: (index: number) => void
-}
-
-function isSameSelection(a: number[], b: number[]): boolean {
-  if (a.length !== b.length) return false
-  const sortedA = [...a].sort((x, y) => x - y)
-  const sortedB = [...b].sort((x, y) => x - y)
-  return sortedA.every((val, idx) => val === sortedB[idx])
+  onRevertAll: () => void
 }
 
 export const EntryGallery = memo(function EntryGallery({
@@ -42,14 +37,16 @@ export const EntryGallery = memo(function EntryGallery({
   lastFullscreenIndex,
   thumbnails,
   stagedSlots,
-  selected,
+  stagedCount,
+  activeEntryIndex,
   filterTab,
   hiddenOnMobile,
   onFilterChange,
   onSelectPreset,
-  onToggleEntry,
+  onFocusEntry,
   onDownloadSinglePng,
   onRevertEntry,
+  onRevertAll,
 }: EntryGalleryProps) {
   const fullscreenCount = entries.filter((e) => e.isFullscreen).length
   const keySet = new Set(keyIndices)
@@ -61,13 +58,14 @@ export const EntryGallery = memo(function EntryGallery({
     return true
   })
 
-  const trailingPreset =
-    lastFullscreenIndex !== null && !bootTargets.includes(lastFullscreenIndex)
-      ? [lastFullscreenIndex]
-      : []
+  const bootPrimary = bootTargets[0] ?? null
+  const trailingTarget =
+    lastFullscreenIndex !== null && lastFullscreenIndex !== bootPrimary
+      ? lastFullscreenIndex
+      : null
 
-  const bootActive = bootTargets.length > 0 && isSameSelection(selected, bootTargets)
-  const finalActive = trailingPreset.length > 0 && isSameSelection(selected, trailingPreset)
+  const bootActive = bootPrimary !== null && activeEntryIndex === bootPrimary
+  const finalActive = trailingTarget !== null && activeEntryIndex === trailingTarget
   const activePresetValue = bootActive ? 'boot' : finalActive ? 'final' : ''
 
   const gridRef = useRef<HTMLDivElement | null>(null)
@@ -135,41 +133,35 @@ export const EntryGallery = memo(function EntryGallery({
         </div>
 
         <div className="connected-card preset-bar-card">
-          {(bootTargets.length > 0 || trailingPreset.length > 0) && (
+          {(bootPrimary !== null || trailingTarget !== null) && (
             <Chips
               selection="single"
               className="preset-chips-inline"
-              aria-label="Target selection presets"
+              aria-label="Quick screen shortcuts"
               value={activePresetValue}
               onChange={(event) => {
                 const raw = event.detail?.value
                 const val = Array.isArray(raw) ? raw[0] : raw
                 if (val === 'boot' || val === 'final') {
                   onSelectPreset(val)
-                } else {
-                  onSelectPreset('clear')
                 }
               }}
             >
-              {bootTargets.length > 0 && (
+              {bootPrimary !== null && (
                 <Chip
                   value="boot"
                   variant="filter"
-                  label={
-                    bootTargets.length > 1
-                      ? `Boot Logo (${bootTargets.join(' + ')})`
-                      : `Boot Logo (${bootTargets[0]})`
-                  }
+                  label={`Boot Logo (#${String(bootPrimary).padStart(2, '0')})`}
                 />
               )}
-              {trailingPreset.length > 0 && (
+              {trailingTarget !== null && (
                 <Chip
                   value="final"
                   variant="filter"
                   label={
-                    entries.length >= 60 && trailingPreset[0] === 60
+                    entries.length >= 60 && trailingTarget === 60
                       ? 'Fastboot (60)'
-                      : `Final Frame (${trailingPreset[0]})`
+                      : `Final Frame (${trailingTarget})`
                   }
                 />
               )}
@@ -178,10 +170,10 @@ export const EntryGallery = memo(function EntryGallery({
           <Button
             variant="tonal"
             shape="square"
-            disabled={selected.length === 0}
-            onClick={() => onSelectPreset('clear')}
+            disabled={stagedCount === 0}
+            onClick={onRevertAll}
           >
-            Clear Selection
+            {stagedCount > 0 ? `Revert All (${stagedCount})` : 'Revert All'}
           </Button>
         </div>
       </div>
@@ -200,7 +192,7 @@ export const EntryGallery = memo(function EntryGallery({
       ) : (
         <div ref={gridRef} className="entry-grid" style={aspectStyle}>
           {visibleEntries.map((entry, idx) => {
-            const isSelected = selected.includes(entry.index)
+            const isSelected = activeEntryIndex === entry.index
             const staged = stagedSlots[entry.index]
             const isStaged = Boolean(staged)
             const thumbUrl = staged?.previewUrl ?? thumbnails[entry.index]
@@ -231,10 +223,10 @@ export const EntryGallery = memo(function EntryGallery({
                   aria-pressed={isSelected}
                   aria-label={
                     entry.isFullscreen
-                      ? `Select entry #${idxStr} (${entry.label})${isStaged ? ', edited' : ''}`
+                      ? `Focus entry #${idxStr} (${entry.label})${isStaged ? ', edited' : ''}`
                       : `Entry #${idxStr} (${entry.label}, ${entry.rawSize} bytes raw), does not match active ${screen.width} by ${screen.height} screen`
                   }
-                  onClick={() => onToggleEntry(entry.index)}
+                  onClick={() => onFocusEntry(entry.index)}
                 >
                   <div className="entry-top-row">
                     <span className="entry-idx-tag mono">
