@@ -41,7 +41,7 @@ import {
   type PixelFormat,
   type RotationDeg,
 } from './lib/mtkLogo'
-import { buildKsuMagiskModuleZip, buildRecoveryFlashableZip, type AbSlotMode } from './lib/flashableZip'
+import { buildUniversalFlashableZip, type AbSlotMode } from './lib/flashableZip'
 import {
   deleteDeviceBookmark,
   loadDeviceBookmarks,
@@ -1212,32 +1212,18 @@ export default function App() {
     }
   }
 
-  const handleDownloadRecoveryZip = () => {
+  const handleDownloadUniversalZip = () => {
     if (!flashHelper) return
     const stem = flashHelper.fileName.replace(/\.[^.]+$/, '') || 'logo_custom'
-    const zipName = `${stem}_recovery.zip`
-    const blob = buildRecoveryFlashableZip(flashHelper.bytes, {
+    const zipName = `${stem}_flashable.zip`
+    const blob = buildUniversalFlashableZip(flashHelper.bytes, {
       sourceFileName: flashHelper.fileName,
       screenLabel: flashHelper.screenLabel,
       hasMtkHeader: flashHelper.hasMtkHeader,
       slotMode: abSlotMode,
     })
     triggerDownloadBlob(blob, zipName)
-    setToastMsg(`Downloading ${zipName} (Custom Recovery).`)
-  }
-
-  const handleDownloadKsuZip = () => {
-    if (!flashHelper) return
-    const stem = flashHelper.fileName.replace(/\.[^.]+$/, '') || 'logo_custom'
-    const zipName = `${stem}_ksu_magisk.zip`
-    const blob = buildKsuMagiskModuleZip(flashHelper.bytes, {
-      sourceFileName: flashHelper.fileName,
-      screenLabel: flashHelper.screenLabel,
-      hasMtkHeader: flashHelper.hasMtkHeader,
-      slotMode: abSlotMode,
-    })
-    triggerDownloadBlob(blob, zipName)
-    setToastMsg(`Downloading ${zipName} (KSU / APatch / Magisk).`)
+    setToastMsg(`Downloading ${zipName} (Recovery + KSU / APatch / Magisk).`)
   }
 
   const handleOpenProfileModal = useCallback(() => {
@@ -1984,8 +1970,8 @@ export default function App() {
           <div className="flash-helper-body">
             <div className="flash-cmd-card">
               <div className="flash-cmd-header">
-                <span className="field-label">Flashable Package (.zip)</span>
-                <span className="mono field-value-pill">A/B Auto-Detect</span>
+                <span className="field-label">Universal Flashable Package (.zip)</span>
+                <span className="mono field-value-pill">Recovery + KSU / Magisk</span>
               </div>
               <ButtonGroup
                 size="xs"
@@ -2002,19 +1988,21 @@ export default function App() {
                   if (next === 'active' || next === 'both') setAbSlotMode(next)
                 }}
               >
-                <ButtonGroupItem value="active" label="Active Slot Only (_a or _b)" />
-                <ButtonGroupItem value="both" label="Both A + B Slots" />
+                <ButtonGroupItem value="active" label="Active Slot" />
+                <ButtonGroupItem value="both" label="Both A + B" />
               </ButtonGroup>
               <div className="flash-zip-actions">
-                <Button variant="tonal" shape="square" onClick={handleDownloadRecoveryZip}>
-                  Download Recovery .zip
-                </Button>
-                <Button variant="tonal" shape="square" onClick={handleDownloadKsuZip}>
-                  Download KSU / Magisk .zip
+                <Button
+                  variant="tonal"
+                  shape="square"
+                  className="full-width-control"
+                  onClick={handleDownloadUniversalZip}
+                >
+                  Download Flashable .zip
                 </Button>
               </div>
               <p className="file-meta-line" style={{ marginTop: 2 }}>
-                Scripts detect <span className="mono">ro.boot.slot_suffix</span>, kernel cmdline, and <span className="mono">bootctl</span> automatically ({abSlotMode === 'active' ? 'flashes detected active slot only' : 'flashes active slot first, then mirrors inactive slot'}). KSU/Magisk flashes raw block via <span className="mono">dd</span> and saves stock backup for uninstall restore.
+                Works in Custom Recovery (TWRP / OrangeFox), KernelSU / APatch, and Magisk Manager ({abSlotMode === 'active' ? 'flashes detected active slot only' : 'flashes active slot first, then mirrors inactive slot'}). Module installs keep a stock backup for uninstall restore.
               </p>
             </div>
 

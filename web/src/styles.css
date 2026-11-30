@@ -1315,6 +1315,7 @@ html[data-theme='dark'] {
   flex-direction: column;
   gap: 10px;
   padding-top: 4px;
+  min-width: 0;
 }
 
 .flash-cmd-card {
@@ -1324,6 +1325,7 @@ html[data-theme='dark'] {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-width: 0;
 }
 
 .flash-cmd-header {
