@@ -144,8 +144,8 @@ export const EntryGallery = memo(function EntryGallery({
           </Chips>
         </div>
 
-        <div className="connected-card preset-bar-card">
-          {(bootTargets.length > 0 || trailingPreset.length > 0) && (
+        {(bootTargets.length > 0 || trailingPreset.length > 0) && (
+          <div className="connected-card preset-bar-card">
             <Chips
               selection="single"
               className="preset-chips-inline"
@@ -182,7 +182,10 @@ export const EntryGallery = memo(function EntryGallery({
                 />
               )}
             </Chips>
-          )}
+          </div>
+        )}
+
+        <div className={`connected-card bulk-edit-card ${bulkEditMode ? 'active' : ''}`}>
           <div className="bulk-toolbar-row">
             <label className="bulk-toggle-wrap">
               <Switch
@@ -203,7 +206,7 @@ export const EntryGallery = memo(function EntryGallery({
               <Button
                 size="xs"
                 variant="tonal"
-                shape="square"
+                className="bulk-action-start"
                 disabled={fullscreenCount === 0}
                 onClick={onSelectAllFullscreen}
               >
@@ -212,7 +215,7 @@ export const EntryGallery = memo(function EntryGallery({
               <Button
                 size="xs"
                 variant="tonal"
-                shape="square"
+                className="bulk-action-end"
                 disabled={stagedCount === 0}
                 onClick={onRevertAll}
               >

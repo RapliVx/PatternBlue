@@ -1222,21 +1222,12 @@ html[data-theme='dark'] {
   gap: 12px;
 }
 
-.mirror-sync-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-top: 10px;
-  padding-top: 10px;
-  border-top: 1px solid color-mix(in srgb, var(--mtrl-sys-color-outline-variant) 55%, transparent);
+.bulk-edit-card {
+  transition: background-color 220ms var(--ease-md3);
 }
 
-.mirror-sync-text {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
+.bulk-edit-card.active {
+  background-color: var(--gallery-tile-bg, var(--mtrl-sys-color-surface-container-highest));
 }
 
 .bulk-toolbar-row {
@@ -1244,10 +1235,8 @@ html[data-theme='dark'] {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 10px 12px;
   width: 100%;
-  padding-top: 8px;
-  border-top: 1px solid color-mix(in srgb, var(--mtrl-sys-color-outline-variant) 45%, transparent);
 }
 
 .bulk-toggle-wrap {
@@ -1266,7 +1255,17 @@ html[data-theme='dark'] {
 .bulk-toolbar-actions {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 3px;
+}
+
+.bulk-action-start {
+  --mtrl-button-shape: 9999px 6px 6px 9999px;
+  --mtrl-button-shape-pressed: 9999px 4px 4px 9999px;
+}
+
+.bulk-action-end {
+  --mtrl-button-shape: 6px 9999px 9999px 6px;
+  --mtrl-button-shape-pressed: 4px 9999px 9999px 4px;
 }
 
 .bulk-toggle-title {
