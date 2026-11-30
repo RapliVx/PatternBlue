@@ -207,6 +207,7 @@ export const EntryGallery = memo(function EntryGallery({
                 size="xs"
                 variant="tonal"
                 className="bulk-action-start"
+                aria-label="Select all fullscreen screens for bulk editing"
                 disabled={fullscreenCount === 0}
                 onClick={onSelectAllFullscreen}
               >

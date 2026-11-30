@@ -365,7 +365,6 @@ export const LogoCustomizer = memo(function LogoCustomizer({
       </div>
 
       <div className="panel-scroll-body">
-        {/* Focal Point: Dynamic Device Stage */}
       <div className="stage-frame-wrap" style={aspectStyle}>
         <ButtonGroup
           kind="connected"
@@ -601,7 +600,7 @@ export const LogoCustomizer = memo(function LogoCustomizer({
               <div
                 ref={railRef}
                 className="carousel-thumbs-rail"
-                role="tablist"
+                role="group"
                 aria-label="Focused and edited screens"
               >
                 {carouselIndices.map((entryIdx) => {
@@ -616,8 +615,7 @@ export const LogoCustomizer = memo(function LogoCustomizer({
                       ref={rippleRef}
                       data-thumb-idx={entryIdx}
                       type="button"
-                      role="tab"
-                      aria-selected={isActive}
+                      aria-current={isActive ? 'step' : undefined}
                       aria-label={`Preview selected entry #${idxStr}: ${meta?.label ?? 'Frame'}${isThumbEdited ? ', edited' : ''}`}
                       className={`carousel-thumb-item ${isActive ? 'active' : ''}`}
                       onClick={() => selectEntry(entryIdx)}
@@ -642,7 +640,6 @@ export const LogoCustomizer = memo(function LogoCustomizer({
         )}
       </div>
 
-      {/* Controls */}
       <div className="control-stack">
         <div className="connected-stack">
           <div className="connected-card field-group">

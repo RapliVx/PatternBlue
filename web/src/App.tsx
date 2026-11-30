@@ -137,7 +137,6 @@ export default function App() {
   const [previewTab, setPreviewTab] = useState<PreviewTab>('after')
   const [confirmOpen, setConfirmOpen] = useState<boolean>(false)
 
-  // Screen & payload profile modal draft state
   const [profileOpen, setProfileOpen] = useState<boolean>(false)
   const [draftWidth, setDraftWidth] = useState<number>(1080)
   const [draftHeight, setDraftHeight] = useState<number>(2436)
@@ -1936,7 +1935,7 @@ export default function App() {
                       aria-label={`Delete saved preset ${bm.name}`}
                       onClick={() => setDeviceBookmarks((prev) => deleteDeviceBookmark(prev, bm.id))}
                     >
-                      ×
+                      <span aria-hidden="true">×</span>
                     </button>
                   </div>
                 ))}
