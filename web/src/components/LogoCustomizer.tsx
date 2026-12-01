@@ -917,7 +917,7 @@ export const LogoCustomizer = memo(function LogoCustomizer({
           >
             <span className="btn-label-row">
               <DownloadIcon width={18} height={18} />
-              <span>Build & Download logo_custom.bin</span>
+              <span>Build &amp; Download</span>
             </span>
           </Button>
 

@@ -1348,12 +1348,6 @@ html[data-theme='dark'] {
   white-space: pre;
 }
 
-.flash-zip-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
 .field-header-row {
   display: flex;
   align-items: center;

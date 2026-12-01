@@ -65,6 +65,7 @@ const BUDGET_PRESETS_MIB = [
 ] as const
 
 type MobileView = 'gallery' | 'editor'
+type OutputPackageFormat = 'bin' | 'zip'
 
 export interface SlotReplacement {
   file: File
@@ -76,13 +77,6 @@ export interface SlotReplacement {
   zlibBlob: Uint8Array | null
   isEncoding: boolean
   revision: number
-}
-
-interface FlashHelperData {
-  fileName: string
-  bytes: Uint8Array
-  screenLabel: string
-  hasMtkHeader: boolean
 }
 
 interface LoadingState {
@@ -144,7 +138,8 @@ export default function App() {
   const [draftBudgetKey, setDraftBudgetKey] = useState<string>('16')
   const [bookmarkName, setBookmarkName] = useState<string>('')
   const [deviceBookmarks, setDeviceBookmarks] = useState<DeviceBookmark[]>(() => loadDeviceBookmarks())
-  const [flashHelper, setFlashHelper] = useState<FlashHelperData | null>(null)
+  const [outputFormat, setOutputFormat] = useState<OutputPackageFormat>('bin')
+  const [lastDownloadedFile, setLastDownloadedFile] = useState<string | null>(null)
   const [abSlotMode, setAbSlotMode] = useState<AbSlotMode>('active')
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
   const [installPrompt, setInstallPrompt] = useState<BeforeInstallPromptEvent | null>(null)
@@ -1039,7 +1034,9 @@ export default function App() {
   )
 
   const handleOpenBuildConfirm = useCallback(() => {
-    appendLog('DIALOG', `Opening build confirmation dialog for ${outFileName}`, {
+    setCopiedKey(null)
+    setLastDownloadedFile(null)
+    appendLog('DIALOG', `Opening build dialog for ${outFileName}`, {
       outputFileName: outFileName,
       stagedIndices: stagedReadyEntries.map((item) => item.index),
       estimatedTotalBytes,
@@ -1152,6 +1149,13 @@ export default function App() {
     }
   }, [appendLog, parsed])
 
+  const outZipName = useMemo(() => {
+    const stem = outFileName.replace(/\.[^.]+$/, '') || 'logo_custom'
+    return `${stem}_flashable.zip`
+  }, [outFileName])
+
+  const activeDownloadFileName = outputFormat === 'zip' ? outZipName : outFileName
+
   const handleBuildAndDownload = () => {
     if (!parsed || stagedReadyEntries.length === 0) return
     const t0 = performance.now()
@@ -1172,22 +1176,29 @@ export default function App() {
       })
 
       const { bytes, totalSz } = repackLogoBin(parsed, replacements, payloadBudgetBytes)
-      const blob = new Blob([new Uint8Array(bytes)], { type: 'application/octet-stream' })
-      triggerDownloadBlob(blob, outFileName)
-      setConfirmOpen(false)
+      const screenLabel = `${parsed.screen.width}x${parsed.screen.height} ${parsed.screen.pixelFormat.toUpperCase()}`
+      const targetName = outputFormat === 'zip' ? outZipName : outFileName
+      const blob =
+        outputFormat === 'zip'
+          ? buildUniversalFlashableZip(bytes, {
+              sourceFileName: outFileName,
+              screenLabel,
+              hasMtkHeader: parsed.hasMtkHeader,
+              slotMode: abSlotMode,
+            })
+          : new Blob([new Uint8Array(bytes)], { type: 'application/octet-stream' })
+
+      triggerDownloadBlob(blob, targetName)
       setCopiedKey(null)
-      setFlashHelper({
-        fileName: outFileName,
-        bytes,
-        screenLabel: `${parsed.screen.width}x${parsed.screen.height} ${parsed.screen.pixelFormat.toUpperCase()}`,
-        hasMtkHeader: parsed.hasMtkHeader,
-      })
-      setToastMsg(`Built ${outFileName} (${totalSz.toLocaleString()} B).`)
+      setLastDownloadedFile(targetName)
+      setToastMsg(`Downloading ${targetName} (${totalSz.toLocaleString()} B payload).`)
       appendLog(
         'REPACK',
-        `Repacked & downloaded ${outFileName} (${bytes.length.toLocaleString()} B, dsize=${totalSz.toLocaleString()} B)`,
+        `Repacked & downloaded ${targetName} (${bytes.length.toLocaleString()} B, dsize=${totalSz.toLocaleString()} B, format=${outputFormat})`,
         {
-          outputFileName: outFileName,
+          outputFileName: targetName,
+          outputFormat,
+          slotMode: outputFormat === 'zip' ? abSlotMode : undefined,
           outputTotalBytes: bytes.length,
           originalDsizeBytes: parsed.totalSz,
           newDsizeBytes: totalSz,
@@ -1200,30 +1211,16 @@ export default function App() {
         },
         deltaRows,
       )
-      buildButtonRef.current?.focus()
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Failed to build logo_custom.bin.'
+      const msg = err instanceof Error ? err.message : 'Failed to build logo container.'
       setConfirmOpen(false)
+      setLastDownloadedFile(null)
       setErrorMsg(msg)
       appendLog('ERROR', `Repack failed: ${msg}`, {
         stagedIndices: stagedReadyEntries.map((s) => s.index),
       })
       buildButtonRef.current?.focus()
     }
-  }
-
-  const handleDownloadUniversalZip = () => {
-    if (!flashHelper) return
-    const stem = flashHelper.fileName.replace(/\.[^.]+$/, '') || 'logo_custom'
-    const zipName = `${stem}_flashable.zip`
-    const blob = buildUniversalFlashableZip(flashHelper.bytes, {
-      sourceFileName: flashHelper.fileName,
-      screenLabel: flashHelper.screenLabel,
-      hasMtkHeader: flashHelper.hasMtkHeader,
-      slotMode: abSlotMode,
-    })
-    triggerDownloadBlob(blob, zipName)
-    setToastMsg(`Downloading ${zipName} (Recovery + KSU / APatch / Magisk).`)
   }
 
   const handleOpenProfileModal = useCallback(() => {
@@ -1667,12 +1664,13 @@ export default function App() {
 
       <Dialog
         open={confirmOpen}
-        headline={`Download ${outFileName}?`}
-        subtitle="Review the change summary before building the file."
+        headline={lastDownloadedFile ? `Downloaded ${lastDownloadedFile}` : 'Build & Download'}
+        subtitle="Choose raw .bin/.img for fastboot or a universal flashable .zip for Recovery, KernelSU, APatch, or Magisk."
         closeButton
         onClose={() => {
           setConfirmOpen(false)
-          appendLog('DIALOG', 'Closed build confirmation dialog (Cancel / Escape)')
+          setLastDownloadedFile(null)
+          appendLog('DIALOG', 'Closed build dialog (Cancel / Escape)')
           buildButtonRef.current?.focus()
         }}
         actions={
@@ -1681,58 +1679,155 @@ export default function App() {
               variant="text"
               onClick={() => {
                 setConfirmOpen(false)
-                appendLog('DIALOG', 'Cancelled build via Cancel button')
+                setLastDownloadedFile(null)
+                appendLog('DIALOG', 'Closed build dialog via action button')
                 buildButtonRef.current?.focus()
               }}
             >
-              Cancel
+              {lastDownloadedFile ? 'Done' : 'Cancel'}
             </Button>
             <Button variant="filled" onClick={handleBuildAndDownload}>
-              Yes, Download Now
+              {outputFormat === 'zip' ? 'Download .zip' : 'Download .bin'}
             </Button>
           </>
         }
       >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 10, paddingTop: 4 }}>
-          <div>
-            <strong>Screen profile:</strong>{' '}
-            <span className="mono">
-              {parsed ? `${parsed.screen.width}×${parsed.screen.height} ${parsed.screen.pixelFormat.toUpperCase()}` : ''}
-            </span>
-          </div>
-          <div>
-            <strong>Overwritten entries ({stagedReadyEntries.length}):</strong>{' '}
-            <div className="confirm-delta-list mono">
-              {stagedReadyEntries.map(({ index: idx, slot }) => {
-                const oldZ = parsed?.entries[idx]?.length ?? 0
-                const delta = slot.zlibBlob.length - oldZ
-                const sign = delta >= 0 ? '+' : ''
-                return (
-                  <div key={idx} className="confirm-delta-row">
-                    <span>
-                      #{String(idx).padStart(2, '0')} ({slot.file.name})
-                    </span>
-                    <span>
-                      {slot.zlibBlob.length.toLocaleString()} B ({sign}{delta.toLocaleString()} B)
-                    </span>
-                  </div>
-                )
-              })}
+        <div className="flash-helper-body">
+          <div className="flash-cmd-card">
+            <div className="flash-cmd-header">
+              <span className="field-label">Output Format</span>
+              <span className="mono field-value-pill">{activeDownloadFileName}</span>
             </div>
-          </div>
-          <div>
-            <strong>New payload size:</strong>{' '}
-            <span className="mono">{estimatedTotalBytes.toLocaleString()} bytes</span>
-            {payloadBudgetBytes !== null ? (
+            <ButtonGroup
+              size="xs"
+              kind="connected"
+              selection="single"
+              required
+              variant="tonal"
+              shape="round"
+              className="connected-group-tight"
+              aria-label="Output package format"
+              value={outputFormat}
+              onChange={(event) => {
+                const next = event.detail?.value
+                if (next === 'bin' || next === 'zip') {
+                  setOutputFormat(next)
+                  setLastDownloadedFile(null)
+                }
+              }}
+            >
+              <ButtonGroupItem value="bin" label="Raw (.bin)" />
+              <ButtonGroupItem value="zip" label="Flashable (.zip)" />
+            </ButtonGroup>
+
+            {outputFormat === 'zip' ? (
               <>
-                {' '}
-                (limit <span className="mono">{payloadBudgetBytes.toLocaleString()}</span> bytes)
+                <div className="flash-cmd-header" style={{ marginTop: 4 }}>
+                  <span className="field-label">A/B Slot Mode</span>
+                  <span className="mono field-value-pill">Recovery + KSU / Magisk</span>
+                </div>
+                <ButtonGroup
+                  size="xs"
+                  kind="connected"
+                  selection="single"
+                  required
+                  variant="tonal"
+                  shape="round"
+                  className="connected-group-tight"
+                  aria-label="A/B slot flashing scope"
+                  value={abSlotMode}
+                  onChange={(event) => {
+                    const next = event.detail?.value
+                    if (next === 'active' || next === 'both') setAbSlotMode(next)
+                  }}
+                >
+                  <ButtonGroupItem value="active" label="Active Slot" />
+                  <ButtonGroupItem value="both" label="Both A + B" />
+                </ButtonGroup>
+                <p className="file-meta-line" style={{ margin: 0 }}>
+                  Universal installer for TWRP / OrangeFox, KernelSU / APatch, and Magisk Manager ({abSlotMode === 'active' ? 'flashes detected active slot only' : 'flashes active slot first, then mirrors inactive slot'}). Keeps a stock backup when installed as a module.
+                </p>
               </>
-            ) : null}
+            ) : (
+              <p className="file-meta-line" style={{ margin: 0 }}>
+                Raw container binary for <span className="mono">fastboot</span> or SP Flash Tool. Keep a stock backup safe before flashing.
+              </p>
+            )}
           </div>
-          <p className="file-meta-line" style={{ margin: 0 }}>
-            Flashing note: devices with an unlocked bootloader can boot the modified image directly. Locked devices require a bootloader (<span className="mono">lk</span>) patch before flashing.
-          </p>
+
+          <div className="flash-cmd-card">
+            <div>
+              <strong>Screen profile:</strong>{' '}
+              <span className="mono">
+                {parsed ? `${parsed.screen.width}×${parsed.screen.height} ${parsed.screen.pixelFormat.toUpperCase()}` : ''}
+              </span>
+            </div>
+            <div>
+              <strong>Overwritten entries ({stagedReadyEntries.length}):</strong>
+              <div className="confirm-delta-list mono">
+                {stagedReadyEntries.map(({ index: idx, slot }) => {
+                  const oldZ = parsed?.entries[idx]?.length ?? 0
+                  const delta = slot.zlibBlob.length - oldZ
+                  const sign = delta >= 0 ? '+' : ''
+                  return (
+                    <div key={idx} className="confirm-delta-row">
+                      <span>
+                        #{String(idx).padStart(2, '0')} ({slot.file.name})
+                      </span>
+                      <span>
+                        {slot.zlibBlob.length.toLocaleString()} B ({sign}{delta.toLocaleString()} B)
+                      </span>
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+            <div>
+              <strong>New payload size:</strong>{' '}
+              <span className="mono">{estimatedTotalBytes.toLocaleString()} bytes</span>
+              {payloadBudgetBytes !== null ? (
+                <>
+                  {' '}
+                  (limit <span className="mono">{payloadBudgetBytes.toLocaleString()}</span> bytes)
+                </>
+              ) : null}
+            </div>
+            <p className="file-meta-line" style={{ margin: 0 }}>
+              Unlocked bootloaders boot the modified image directly. Locked devices require an <span className="mono">lk</span> patch.
+            </p>
+          </div>
+
+          {outputFormat === 'bin' && (
+            <>
+              {[
+                {
+                  key: 'ab',
+                  title: 'Fastboot A/B (Active Slot Check + Flash)',
+                  cmd: `fastboot getvar current-slot\nfastboot flash logo_a ${outFileName}\nfastboot flash logo_b ${outFileName}\nfastboot reboot`,
+                },
+                {
+                  key: 'aonly',
+                  title: 'Fastboot A-Only (logo)',
+                  cmd: `fastboot flash logo ${outFileName}\nfastboot reboot`,
+                },
+              ].map((item) => (
+                <div key={item.key} className="flash-cmd-card">
+                  <div className="flash-cmd-header">
+                    <span className="field-label">{item.title}</span>
+                    <Button
+                      size="xs"
+                      variant="tonal"
+                      shape="round"
+                      onClick={() => void handleCopyFlashBlock(item.key, item.cmd)}
+                    >
+                      {copiedKey === item.key ? 'Copied' : 'Copy'}
+                    </Button>
+                  </div>
+                  <pre className="flash-cmd-pre mono">{item.cmd}</pre>
+                </div>
+              ))}
+            </>
+          )}
         </div>
       </Dialog>
 
@@ -1943,98 +2038,6 @@ export default function App() {
             )}
           </div>
         </div>
-      </Dialog>
-
-      <Dialog
-        open={Boolean(flashHelper)}
-        headline={`Built ${flashHelper?.fileName ?? 'logo_custom.bin'}`}
-        subtitle="Flash via fastboot, Custom Recovery ZIP, or KSU / APatch / Magisk module (keep your stock backup safe)."
-        closeButton
-        onClose={() => {
-          setFlashHelper(null)
-          buildButtonRef.current?.focus()
-        }}
-        actions={
-          <Button
-            variant="filled"
-            onClick={() => {
-              setFlashHelper(null)
-              buildButtonRef.current?.focus()
-            }}
-          >
-            Done
-          </Button>
-        }
-      >
-        {flashHelper && (
-          <div className="flash-helper-body">
-            <div className="flash-cmd-card">
-              <div className="flash-cmd-header">
-                <span className="field-label">Universal Flashable Package (.zip)</span>
-                <span className="mono field-value-pill">Recovery + KSU / Magisk</span>
-              </div>
-              <ButtonGroup
-                size="xs"
-                kind="connected"
-                selection="single"
-                required
-                variant="tonal"
-                shape="round"
-                className="connected-group-tight"
-                aria-label="A/B slot flashing scope"
-                value={abSlotMode}
-                onChange={(event) => {
-                  const next = event.detail?.value
-                  if (next === 'active' || next === 'both') setAbSlotMode(next)
-                }}
-              >
-                <ButtonGroupItem value="active" label="Active Slot" />
-                <ButtonGroupItem value="both" label="Both A + B" />
-              </ButtonGroup>
-              <div className="flash-zip-actions">
-                <Button
-                  variant="tonal"
-                  shape="square"
-                  className="full-width-control"
-                  onClick={handleDownloadUniversalZip}
-                >
-                  Download Flashable .zip
-                </Button>
-              </div>
-              <p className="file-meta-line" style={{ marginTop: 2 }}>
-                Works in Custom Recovery (TWRP / OrangeFox), KernelSU / APatch, and Magisk Manager ({abSlotMode === 'active' ? 'flashes detected active slot only' : 'flashes active slot first, then mirrors inactive slot'}). Module installs keep a stock backup for uninstall restore.
-              </p>
-            </div>
-
-            {[
-              {
-                key: 'ab',
-                title: 'A/B Partition Devices (Active Slot Check + Flash)',
-                cmd: `fastboot getvar current-slot\nfastboot flash logo_a ${flashHelper.fileName}\nfastboot flash logo_b ${flashHelper.fileName}\nfastboot reboot`,
-              },
-              {
-                key: 'aonly',
-                title: 'A-Only Partition Devices (logo)',
-                cmd: `fastboot flash logo ${flashHelper.fileName}\nfastboot reboot`,
-              },
-            ].map((item) => (
-              <div key={item.key} className="flash-cmd-card">
-                <div className="flash-cmd-header">
-                  <span className="field-label">{item.title}</span>
-                  <Button
-                    size="xs"
-                    variant="tonal"
-                    shape="round"
-                    onClick={() => void handleCopyFlashBlock(item.key, item.cmd)}
-                  >
-                    {copiedKey === item.key ? 'Copied' : 'Copy'}
-                  </Button>
-                </div>
-                <pre className="flash-cmd-pre mono">{item.cmd}</pre>
-              </div>
-            ))}
-          </div>
-        )}
       </Dialog>
 
       <Snackbar
